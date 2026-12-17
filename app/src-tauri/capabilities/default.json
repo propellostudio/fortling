@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window",
+  "description": "IPC for the main UI webview only. Preview webviews (M4) get no capability: they load untrusted code from the sandbox.",
+  "windows": ["main"],
+  "webviews": ["main"],
+  "permissions": ["core:default"]
+}

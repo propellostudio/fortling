@@ -1,0 +1,20 @@
+[package]
+name = "agentd-spec"
+description = "agent.yaml: schema validation, layered merge with provenance, typed model, repo detection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+indexmap = { version = "2.15.0", features = ["serde"] }
+# No default features: we never resolve remote $refs (no network, no TLS stack).
+jsonschema = { version = "0.66.1", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+serde_yaml_ng = "0.10.0"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"

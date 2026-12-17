@@ -1,0 +1,21 @@
+# Built-in preset: standard. Container isolation, default-deny egress,
+# workspace-only mount, host-executed git files read-only.
+agent:
+  name: claude-code
+  command: ["claude"]
+runtime:
+  driver: docker
+  isolation: container
+  image: base/node-24
+  resources: { cpus: 2, memory: 4Gi, timeout: 4h }
+workspace:
+  mount: "."
+  readonly: []
+  protected: [.git/hooks, .git/config]
+network:
+  egress:
+    default: deny
+    allow: []
+preview:
+  ports: auto
+  rewriteHost: true

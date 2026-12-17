@@ -1,0 +1,20 @@
+# Built-in preset: strict. As standard, plus gVisor isolation and a shorter timeout.
+agent:
+  name: claude-code
+  command: ["claude"]
+runtime:
+  driver: docker
+  isolation: gvisor
+  image: base/node-24
+  resources: { cpus: 2, memory: 4Gi, timeout: 2h }
+workspace:
+  mount: "."
+  readonly: []
+  protected: [.git/hooks, .git/config]
+network:
+  egress:
+    default: deny
+    allow: []
+preview:
+  ports: auto
+  rewriteHost: true

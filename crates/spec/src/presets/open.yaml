@@ -1,0 +1,20 @@
+# Built-in preset: open. Egress allowed by default. Secrets stay host-bound.
+agent:
+  name: claude-code
+  command: ["claude"]
+runtime:
+  driver: docker
+  isolation: container
+  image: base/node-24
+  resources: { cpus: 2, memory: 4Gi, timeout: 8h }
+workspace:
+  mount: "."
+  readonly: []
+  protected: [.git/hooks, .git/config]
+network:
+  egress:
+    default: allow
+    allow: []
+preview:
+  ports: auto
+  rewriteHost: true

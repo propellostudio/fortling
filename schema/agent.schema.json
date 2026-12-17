@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentd.dev/schema/agent.schema.json",
+  "title": "agent.yaml",
+  "description": "Declarative spec for running an AI coding agent in a sandbox. Merge order: preset, then this file, then the selected profile. Lists replace by default; a key with a trailing '+' (e.g. 'allow+') appends to the list from earlier layers instead.",
+  "type": "object",
+  "required": ["version"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1, "description": "Spec format version." },
+    "preset": {
+      "description": "Security preset applied before this file.",
+      "enum": ["strict", "standard", "open"],
+      "default": "standard"
+    },
+    "agent": { "$ref": "#/$defs/agent" },
+    "runtime": { "$ref": "#/$defs/runtime" },
+    "workspace": { "$ref": "#/$defs/workspace" },
+    "network": { "$ref": "#/$defs/network" },
+    "secrets": { "$ref": "#/$defs/secrets" },
+    "preview": { "$ref": "#/$defs/preview" },
+    "profiles": {
+      "description": "Named overrides merged on top of the base spec when selected with --profile.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": { "$ref": "#/$defs/profile" }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
+    "hostPattern": {
+      "description": "A hostname, optionally with a leading '*.' wildcard matching any subdomain (not the apex).",
+      "type": "string",
+      "pattern": "^(\\*\\.)?([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)*[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$"
+    },
+    "hostList": { "type": "array", "items": { "$ref": "#/$defs/hostPattern" }, "uniqueItems": true },
+    "pathList": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Which agent CLI runs in the terminal. Known names get sensible defaults; 'custom' requires command.",
+          "type": "string",
+          "examples": ["claude-code", "codex", "gemini-cli", "opencode", "custom"]
+        },
+        "command": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        },
+        "env": {
+          "description": "Plain (non-secret) environment variables for the agent process.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "driver": { "description": "Driver name, resolved via the driver registry.", "type": "string", "minLength": 1 },
+        "isolation": {
+          "description": "Isolation tier. 'microvm' is reserved and not yet supported.",
+          "enum": ["container", "gvisor"]
+        },
+        "image": { "description": "Image from the base image catalog, or any image reference.", "type": "string", "minLength": 1 },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpus": { "type": "number", "exclusiveMinimum": 0, "maximum": 512 },
+            "memory": {
+              "description": "Kubernetes-style quantity, e.g. 512Mi, 4Gi.",
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$"
+            },
+            "timeout": {
+              "description": "Maximum session lifetime, e.g. 30m, 4h, 1d.",
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[smhd]$"
+            }
+          }
+        }
+      }
+    },
+
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mount": { "description": "Host path (relative to agent.yaml) mounted read-write at /workspace.", "type": "string", "minLength": 1 },
+        "readonly": { "description": "Extra host paths mounted read-only.", "$ref": "#/$defs/pathList" },
+        "readonly+": { "$ref": "#/$defs/pathList" },
+        "protected": {
+          "description": "Paths inside the workspace mounted read-only because the host may execute them (e.g. .git/hooks). Set to [] to opt out explicitly.",
+          "$ref": "#/$defs/pathList"
+        },
+        "protected+": { "$ref": "#/$defs/pathList" }
+      }
+    },
+
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "egress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "default": { "enum": ["deny", "allow"] },
+            "allow": { "$ref": "#/$defs/hostList" },
+            "allow+": { "$ref": "#/$defs/hostList" }
+          }
+        }
+      }
+    },
+
+    "secrets": {
+      "description": "Environment variables whose real value never enters the sandbox. The sandbox sees a placeholder; the egress proxy swaps in the real value only on requests to the listed hosts.",
+      "type": "object",
+      "propertyNames": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" },
+      "additionalProperties": { "$ref": "#/$defs/secret" }
+    },
+    "secret": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "description": "Where the real value lives: keychain://<service>/<account>, or env://<VAR> (host environment; weaker, intended for CI).",
+          "type": "string",
+          "pattern": "^(keychain://[^/\\s]+/[^\\s]+|env://[A-Za-z_][A-Za-z0-9_]*)$"
+        },
+        "hosts": { "$ref": "#/$defs/hostList" },
+        "hosts+": { "$ref": "#/$defs/hostList" },
+        "inject": {
+          "description": "Where the placeholder is substituted. Headers only by default; body and query are separate opt-ins.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "headers": { "type": "boolean" },
+            "query": { "type": "boolean" },
+            "body": { "type": "boolean" }
+          }
+        }
+      }
+    },
+
+    "preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ports": {
+          "description": "'auto' detects listening ports; otherwise an explicit list.",
+          "oneOf": [
+            { "const": "auto" },
+            {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  { "$ref": "#/$defs/port" },
+                  {
+                    "type": "object",
+                    "required": ["port"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "port": { "$ref": "#/$defs/port" },
+                      "rewriteHost": { "type": "boolean" }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "rewriteHost": {
+          "description": "Rewrite the Host header to localhost:<port> when proxying previews, so dev servers with host checks accept it. Overridable per port.",
+          "type": "boolean"
+        }
+      }
+    },
+
+    "profile": {
+      "description": "Overrides merged on top of the base spec. Cannot change version or preset, or nest profiles.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agent": { "$ref": "#/$defs/agent" },
+        "runtime": { "$ref": "#/$defs/runtime" },
+        "workspace": { "$ref": "#/$defs/workspace" },
+        "network": { "$ref": "#/$defs/network" },
+        "secrets": { "$ref": "#/$defs/secrets" },
+        "preview": { "$ref": "#/$defs/preview" }
+      }
+    }
+  }
+}

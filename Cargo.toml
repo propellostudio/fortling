@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "app/src-tauri"]
+# The Tauri backend needs system webview libraries (webkit2gtk on Linux), so plain
+# `cargo build`/`cargo test` skip it; use `--workspace` or build from app/.
+default-members = ["crates/spec", "crates/agentd"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+agentd-spec = { path = "crates/spec" }
