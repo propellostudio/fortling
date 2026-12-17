@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Copy the working tree to the test VM and run the Docker-backed tests there.
+#
+#   TEST_VM=agent@<vm-address> scripts/test-vm/run-tests.sh [cargo test args...]
+#
+# Default args run the sandbox lifecycle suite with Docker and gVisor required.
+# Uses the dedicated key in .dev/test-vm/ (git-ignored), never your own keys.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+KEY="$ROOT/.dev/test-vm/id_ed25519"
+KNOWN="$ROOT/.dev/test-vm/known_hosts"
+: "${TEST_VM:?set TEST_VM=agent@<vm address>}"
+
+SSH=(ssh -i "$KEY" -o IdentitiesOnly=yes -o UserKnownHostsFile="$KNOWN"
+     -o StrictHostKeyChecking=accept-new -o ForwardAgent=no -o BatchMode=yes "$TEST_VM")
+
+if [[ $# -eq 0 ]]; then
+  set -- -p agentd --test lifecycle -- --nocapture --test-threads=1
+fi
+
+echo "==> syncing working tree to $TEST_VM:~/agentd" >&2
+tar -C "$ROOT" -czf - \
+  --exclude=./target --exclude=./target-mac --exclude=./.dev --exclude=./.git \
+  --exclude=./app/node_modules --exclude=./app/target-mac --exclude=./app/dist \
+  . | "${SSH[@]}" 'rm -rf ~/agentd.new && mkdir ~/agentd.new && tar -xzf - -C ~/agentd.new && rm -rf ~/agentd && mv ~/agentd.new ~/agentd'
+
+echo "==> cargo test $* (on the VM)" >&2
+"${SSH[@]}" "cd ~/agentd && source ~/.cargo/env && \
+  AGENTD_REQUIRE_DOCKER=1 AGENTD_REQUIRE_GVISOR=${AGENTD_REQUIRE_GVISOR:-1} \
+  CARGO_TERM_COLOR=never cargo test $(printf '%q ' "$@")"

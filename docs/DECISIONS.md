@@ -146,15 +146,33 @@ Claude Code is not open source. We publish Dockerfiles; users build images local
 and the CLIs are installed during that build. We do not publish images with the
 CLIs baked in.
 
-## D17. Development and test environment
+## D17. Development and test environment (revised 2026-12-17)
 
 **Development tools and tests never use the host's Docker socket**, because access
 to it amounts to root on the host. Docker- and
-gVisor-backed tests skip with a clear message when no engine is reachable. They will
-run against a dedicated OrbStack Linux VM reached through `DOCKER_HOST`. Once
-that VM exists, the M2 security tests must run and pass there before a milestone
-counts as done, as must the gVisor tier tests. gVisor on macOS degrades to
-`container` isolation with a clear warning.
+gVisor-backed tests skip with a clear message when no engine is reachable.
+
+They run for real in a **dedicated UTM VM** (see `docs/TEST_VM.md`), not
+against a remote engine. Two reasons:
+
+- A Docker engine can only bind-mount folders on its own machine, so the tests
+  must run where the engine is.
+- Whoever writes the tests controls the engine, so the protection has to be the
+  **environment**, not the API used to reach it.
+
+The VM has no shared folders, no clipboard, no credentials and a key-only `agent`
+user. A clean clone serves as the reset point. The test scripts reach it over SSH
+with a dedicated key in the git-ignored `.dev/test-vm/`, copies the working tree there
+and runs `scripts/test-vm/run-tests.sh`. The M2 security tests and the gVisor tier
+must pass there before a milestone counts as done. CI runs the same suites on
+ephemeral GitHub runners. gVisor on macOS hosts degrades to `container` isolation
+with a clear warning (D25).
+
+We considered and rejected:
+- an OrbStack machine with default settings, which shares the Mac's files and
+  integrates with the host;
+- Docker inside a development container, which needs a privileged container;
+- forwarding a remote Docker socket.
 
 ## D18. License hygiene
 
@@ -278,10 +296,9 @@ locally built images (D16). Any other image reference is used as given.
 - **Forcing a real run:** `AGENTD_REQUIRE_DOCKER=1` and `AGENTD_REQUIRE_GVISOR=1`
   turn those skips into failures. CI sets them, and the test VM should too.
 
-## D28. Reaching a remote Docker engine
+## D28. Reaching a Docker engine (superseded by D17)
 
-bollard is built with its default features: a Unix socket or plain `tcp://`, with
-no TLS and no SSH. Plain TCP to a Docker engine is unauthenticated root on that
-machine, so the test VM must not expose one beyond a private interface. If the VM
-is reached over the network, we enable bollard's TLS or SSH support rather than
-plain TCP. (Open: how the OrbStack VM will be exposed.)
+The daemon talks to a local engine: the default socket, or `DOCKER_HOST` pointing
+at a Unix socket. bollard is built without TLS or SSH support. Tests never use a
+remote engine (D17). If remote engines are ever supported, they go over TLS or
+SSH, never plain TCP, which is unauthenticated root.
