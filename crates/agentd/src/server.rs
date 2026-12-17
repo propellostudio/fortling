@@ -1,0 +1,220 @@
+//! The daemon's HTTP/JSON + WebSocket API on a Unix socket.
+
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
+use std::sync::Arc;
+
+use agentd_api::{ErrorBody, UpRequest, Version, exec};
+use agentd_driver::ExecOutput;
+use anyhow::{Context, Result, bail};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as UrlPath, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use tokio::io::AsyncWriteExt;
+use tokio::net::UnixListener;
+
+use crate::daemon::{Daemon, UpError};
+
+type AppState = Arc<Daemon>;
+
+fn err(status: StatusCode, e: impl std::fmt::Display) -> Response {
+    (
+        status,
+        Json(ErrorBody {
+            error: e.to_string(),
+        }),
+    )
+        .into_response()
+}
+
+pub fn router(daemon: Arc<Daemon>) -> Router {
+    Router::new()
+        .route("/v1/version", get(version))
+        .route("/v1/up", post(up))
+        .route("/v1/sessions", get(list))
+        .route("/v1/sessions/{id}", get(status))
+        .route("/v1/sessions/{id}/stop", post(stop))
+        .route("/v1/sessions/{id}/down", post(down))
+        .route("/v1/sessions/{id}/exec", get(exec_ws))
+        .with_state(daemon)
+}
+
+async fn version(State(d): State<AppState>) -> Json<Version> {
+    Json(Version {
+        version: env!("CARGO_PKG_VERSION").into(),
+        api: agentd_api::API_VERSION.into(),
+        drivers: d.registry().names(),
+    })
+}
+
+async fn up(State(d): State<AppState>, Json(req): Json<UpRequest>) -> Response {
+    match d.up(req).await {
+        Ok(r) => Json(r).into_response(),
+        Err(UpError::NeedsApproval(n)) => (StatusCode::CONFLICT, Json(n)).into_response(),
+        Err(UpError::Invalid(e)) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(UpError::Failed(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn list(State(d): State<AppState>) -> Response {
+    Json(d.list().await).into_response()
+}
+
+async fn status(State(d): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    match d.status(&id).await {
+        Some(s) => Json(s).into_response(),
+        None => err(StatusCode::NOT_FOUND, format!("no session '{id}'")),
+    }
+}
+
+async fn stop(State(d): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    match d.stop(&id).await {
+        Ok(Some(s)) => Json(s).into_response(),
+        Ok(None) => err(StatusCode::NOT_FOUND, format!("no session '{id}'")),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn down(State(d): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    match d.down(&id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => err(StatusCode::NOT_FOUND, format!("no session '{id}'")),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn exec_ws(
+    State(d): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| async move {
+        if let Err(e) = run_exec(d, id, socket).await {
+            tracing::debug!("exec ended with error: {e:#}");
+        }
+    })
+}
+
+async fn run_exec(d: Arc<Daemon>, id: String, socket: WebSocket) -> Result<()> {
+    let (mut tx, mut rx) = socket.split();
+    let send_msg =
+        |m: exec::ServerMsg| Message::Text(serde_json::to_string(&m).expect("serializes").into());
+
+    let start: exec::Start = match rx.next().await {
+        Some(Ok(Message::Text(t))) => serde_json::from_str(&t).context("bad exec start message")?,
+        _ => bail!("expected an exec start message"),
+    };
+    let session = match d.exec(&id, start).await {
+        Ok(s) => s,
+        Err(e) => {
+            tx.send(send_msg(exec::ServerMsg::Error(format!("{e:#}"))))
+                .await?;
+            return Ok(());
+        }
+    };
+    let agentd_driver::ExecSession {
+        mut stdin,
+        mut output,
+        control,
+    } = session;
+
+    // Client → process: stdin, resize, EOF.
+    let ctl = control.clone();
+    let input = tokio::spawn(async move {
+        while let Some(Ok(msg)) = rx.next().await {
+            match msg {
+                Message::Binary(b) => {
+                    if stdin.write_all(&b).await.is_err() {
+                        break;
+                    }
+                    let _ = stdin.flush().await;
+                }
+                Message::Text(t) => match serde_json::from_str::<exec::ClientMsg>(&t) {
+                    Ok(exec::ClientMsg::Resize(size)) => {
+                        let _ = ctl.resize(size).await;
+                    }
+                    Ok(exec::ClientMsg::Eof) => {
+                        let _ = stdin.shutdown().await;
+                    }
+                    Err(_) => {}
+                },
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    });
+
+    // Process → client: output, then the exit code.
+    while let Some(chunk) = output.next().await {
+        let (tag, data) = match chunk {
+            Ok(ExecOutput::Stdout(b)) => (exec::STDOUT, b),
+            Ok(ExecOutput::Stderr(b)) => (exec::STDERR, b),
+            Err(e) => {
+                tx.send(send_msg(exec::ServerMsg::Error(e.to_string())))
+                    .await?;
+                break;
+            }
+        };
+        let mut frame = Vec::with_capacity(data.len() + 1);
+        frame.push(tag);
+        frame.extend_from_slice(&data);
+        if tx.send(Message::Binary(frame.into())).await.is_err() {
+            input.abort();
+            return Ok(());
+        }
+    }
+    input.abort();
+    let code = control.exit_code().await.ok().flatten();
+    tx.send(send_msg(exec::ServerMsg::Exit(code))).await?;
+    let _ = tx.close().await;
+    Ok(())
+}
+
+/// Bind the API socket safely:
+/// - the parent directory must be ours and not writable by others;
+/// - a live daemon on the socket is an error; a stale socket file is replaced;
+/// - the socket is mode 0600.
+pub async fn bind(socket: &Path) -> Result<UnixListener> {
+    let dir = socket.parent().context("socket path has no parent")?;
+    if !dir.exists() {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let meta = std::fs::metadata(dir)?;
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    if meta.uid() != uid {
+        bail!(
+            "{} is not owned by you; refusing to put the agentd socket there",
+            dir.display()
+        );
+    }
+    if meta.mode() & 0o022 != 0 {
+        bail!(
+            "{} is writable by other users; refusing to put the agentd socket there",
+            dir.display()
+        );
+    }
+    if socket.exists() {
+        if tokio::net::UnixStream::connect(socket).await.is_ok() {
+            bail!(
+                "an agentd daemon is already listening on {}",
+                socket.display()
+            );
+        }
+        std::fs::remove_file(socket)?;
+    }
+    let listener =
+        UnixListener::bind(socket).with_context(|| format!("binding {}", socket.display()))?;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+pub async fn serve(daemon: Arc<Daemon>, listener: UnixListener) -> Result<()> {
+    axum::serve(listener, router(daemon)).await?;
+    Ok(())
+}

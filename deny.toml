@@ -16,6 +16,7 @@ allow = [
   "Zlib",
   "0BSD",
   "BSL-1.0",
+  "CC0-1.0",
   "Unicode-3.0",
   "CDLA-Permissive-2.0",
   # Weak, file-level copyleft: fine to depend on unmodified. Modifying an MPL file

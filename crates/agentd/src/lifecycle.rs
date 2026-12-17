@@ -1,0 +1,352 @@
+//! CLI commands that talk to the daemon.
+
+use std::io::{IsTerminal, Write};
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use agentd::client::{Client, Reply, error_from};
+use agentd::daemon::{Config, Daemon, describe_changes, human_bytes};
+use agentd_api::{NeedsApproval, Phase, SessionStatus, TermSize, UpRequest, UpResponse, exec};
+use anyhow::{Context, Result, bail};
+use futures_util::{SinkExt, StreamExt};
+use hyper::{Method, StatusCode};
+use tokio::io::AsyncReadExt;
+use tokio_tungstenite::tungstenite::Message;
+
+fn client() -> Result<Client> {
+    Ok(Client::new(agentd::paths::socket()?))
+}
+
+pub async fn daemon() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "agentd=info,warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let socket = agentd::paths::socket()?;
+    let state_dir = agentd::paths::state_dir()?;
+    let tick_ms = std::env::var("AGENTD_TICK_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10_000);
+    let registry = agentd::default_registry()?;
+    let d = Daemon::new(
+        Config {
+            state_dir: state_dir.clone(),
+            tick: Duration::from_millis(tick_ms),
+            home: agentd::paths::home(),
+        },
+        registry,
+    )?;
+    let listener = agentd::server::bind(&socket).await?;
+    d.spawn_background()?;
+    tracing::info!(socket = %socket.display(), state = %state_dir.display(), drivers = ?d.registry().names(), "agentd daemon listening");
+    let serve = agentd::server::serve(d, listener);
+    tokio::select! {
+        r = serve => r?,
+        _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
+    }
+    let _ = std::fs::remove_file(&socket);
+    Ok(())
+}
+
+pub async fn up(spec_path: &Path, profile: Option<String>, yes: bool) -> Result<()> {
+    let c = client()?;
+    let mut req = UpRequest {
+        spec_path: spec_path.to_path_buf(),
+        profile,
+        approve: None,
+    };
+    loop {
+        match c
+            .call::<_, UpResponse>(Method::POST, "/v1/up", Some(&req))
+            .await?
+        {
+            Reply::Ok(r) => {
+                for a in &r.actions {
+                    println!("{}: {a}", r.session.id);
+                }
+                for w in &r.warnings {
+                    eprintln!("warning: {w}");
+                }
+                print_status(&r.session);
+                return Ok(());
+            }
+            Reply::Status(StatusCode::CONFLICT, body) if req.approve.is_none() => {
+                let n: NeedsApproval = serde_json::from_slice(&body)?;
+                eprintln!(
+                    "{} would get more access than {}:",
+                    n.session,
+                    if is_new(&c, &n.session).await {
+                        "the standard preset grants"
+                    } else {
+                        "it has now"
+                    }
+                );
+                for line in describe_changes(&n.changes) {
+                    eprintln!("  {line}");
+                }
+                if !yes && !confirm("Apply these changes?")? {
+                    bail!("not applied");
+                }
+                req.approve = Some(n.digest);
+            }
+            Reply::Status(StatusCode::CONFLICT, _) => {
+                bail!("agent.yaml changed while you were approving; run `agentd up` again")
+            }
+            Reply::Status(s, body) => return Err(error_from(s, &body)),
+        }
+    }
+}
+
+async fn is_new(c: &Client, id: &str) -> bool {
+    !matches!(
+        c.call::<(), SessionStatus>(Method::GET, &format!("/v1/sessions/{id}"), None)
+            .await,
+        Ok(Reply::Ok(_))
+    )
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!("approval needed and stdin is not a terminal (re-run with --yes to approve)");
+    }
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+}
+
+pub async fn status(spec_path: Option<&Path>, json: bool) -> Result<()> {
+    let c = client()?;
+    let sessions: Vec<SessionStatus> = match spec_path {
+        Some(p) => {
+            let id = agentd_api::session_id(p);
+            match c
+                .call::<(), SessionStatus>(Method::GET, &format!("/v1/sessions/{id}"), None)
+                .await?
+            {
+                Reply::Ok(s) => vec![s],
+                Reply::Status(StatusCode::NOT_FOUND, _) => {
+                    if !json {
+                        println!("no session for {} (run `agentd up`)", p.display());
+                    }
+                    vec![]
+                }
+                Reply::Status(s, b) => return Err(error_from(s, &b)),
+            }
+        }
+        None => c.expect::<(), _>(Method::GET, "/v1/sessions", None).await?,
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&sessions)?);
+    } else {
+        for s in &sessions {
+            print_status(s);
+        }
+    }
+    Ok(())
+}
+
+fn print_status(s: &SessionStatus) {
+    let phase = format!("{:?}", s.phase).to_lowercase();
+    println!("{}  {phase}", s.id);
+    println!(
+        "  spec       {}{}",
+        s.spec_path.display(),
+        s.profile
+            .as_ref()
+            .map(|p| format!(" (profile {p})"))
+            .unwrap_or_default()
+    );
+    println!(
+        "  sandbox    {} via {} ({})",
+        s.sandbox_id
+            .as_deref()
+            .map(|i| &i[..i.len().min(12)])
+            .unwrap_or("-"),
+        s.driver,
+        s.isolation
+    );
+    println!("  image      {}", s.image);
+    println!(
+        "  resources  cpus {}, memory {}, timeout {}",
+        s.cpus,
+        human_bytes(s.memory_bytes),
+        human_secs(s.timeout_secs)
+    );
+    if s.phase == Phase::Running
+        && let Some(exp) = s.expires_at
+    {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        println!("  expires    in {}", human_secs(exp.saturating_sub(now)));
+    }
+    if let Some(p) = &s.pending {
+        let why = match p.reason {
+            agentd_api::PendingReason::NeedsApproval => {
+                "edits to agent.yaml widen access: run `agentd up` to review"
+            }
+            agentd_api::PendingReason::NeedsRestart => {
+                "edits to agent.yaml need a restart: run `agentd up` to apply"
+            }
+            agentd_api::PendingReason::Invalid => {
+                "agent.yaml no longer validates; the last good spec stays applied"
+            }
+        };
+        println!("  pending    {why}");
+        for line in describe_changes(&p.changes) {
+            println!("             {line}");
+        }
+    }
+    if let Some(e) = &s.last_error {
+        println!("  error      {e}");
+    }
+}
+
+fn human_secs(s: u64) -> String {
+    match s {
+        s if s >= 3600 && s % 3600 == 0 => format!("{}h", s / 3600),
+        s if s >= 3600 => format!("{}h{}m", s / 3600, (s % 3600) / 60),
+        s if s >= 60 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
+}
+
+pub async fn stop(spec_path: &Path) -> Result<()> {
+    let id = agentd_api::session_id(spec_path);
+    let s: SessionStatus = client()?
+        .expect::<(), _>(Method::POST, &format!("/v1/sessions/{id}/stop"), None)
+        .await?;
+    print_status(&s);
+    Ok(())
+}
+
+pub async fn down(spec_path: &Path) -> Result<()> {
+    let id = agentd_api::session_id(spec_path);
+    client()?
+        .expect::<(), serde_json::Value>(Method::POST, &format!("/v1/sessions/{id}/down"), None)
+        .await?;
+    println!("{id}: removed");
+    Ok(())
+}
+
+/// Restores the terminal when dropped.
+struct RawMode;
+
+impl RawMode {
+    fn enable() -> Result<Self> {
+        crossterm::terminal::enable_raw_mode()?;
+        Ok(RawMode)
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
+fn term_size() -> Option<TermSize> {
+    crossterm::terminal::size()
+        .ok()
+        .map(|(cols, rows)| TermSize { cols, rows })
+}
+
+pub async fn exec(spec_path: &Path, cmd: Vec<String>, tty: bool, stdin: bool) -> Result<i64> {
+    let id = agentd_api::session_id(spec_path);
+    let ws = client()?
+        .websocket(&format!("/v1/sessions/{id}/exec"))
+        .await?;
+    let (mut tx, mut rx) = ws.split();
+    let start = exec::Start {
+        cmd,
+        tty,
+        stdin,
+        size: if tty { term_size() } else { None },
+    };
+    tx.send(Message::Text(serde_json::to_string(&start)?.into()))
+        .await?;
+
+    let _raw = if tty && std::io::stdin().is_terminal() {
+        Some(RawMode::enable()?)
+    } else {
+        None
+    };
+
+    // stdin and resize → daemon.
+    let input = tokio::spawn(async move {
+        let mut buf = vec![0u8; 8192];
+        let mut stdin_reader = tokio::io::stdin();
+        #[cfg(unix)]
+        let mut winch =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).ok();
+        loop {
+            #[cfg(unix)]
+            let resized = async {
+                match winch.as_mut() {
+                    Some(w) => w.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                n = stdin_reader.read(&mut buf), if stdin => match n {
+                    Ok(0) | Err(_) => {
+                        let _ = tx.send(Message::Text(serde_json::to_string(&exec::ClientMsg::Eof).unwrap().into())).await;
+                        // Keep the task alive for resizes; stdin is done.
+                        if !tty { break; }
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(n) => {
+                        if tx.send(Message::Binary(buf[..n].to_vec().into())).await.is_err() { break; }
+                    }
+                },
+                _ = resized => {
+                    if let Some(size) = term_size() {
+                        let m = serde_json::to_string(&exec::ClientMsg::Resize(size)).unwrap();
+                        if tx.send(Message::Text(m.into())).await.is_err() { break; }
+                    }
+                }
+            }
+        }
+        std::future::pending::<()>().await;
+    });
+
+    // Output ← daemon.
+    let mut stdout = std::io::stdout();
+    let mut stderr = std::io::stderr();
+    let mut code = None;
+    while let Some(msg) = rx.next().await {
+        match msg.context("exec connection")? {
+            Message::Binary(b) if !b.is_empty() => {
+                let (w, data): (&mut dyn Write, _) = if b[0] == exec::STDERR {
+                    (&mut stderr, &b[1..])
+                } else {
+                    (&mut stdout, &b[1..])
+                };
+                w.write_all(data)?;
+                w.flush()?;
+            }
+            Message::Text(t) => match serde_json::from_str::<exec::ServerMsg>(&t)? {
+                exec::ServerMsg::Exit(c) => {
+                    code = Some(c.unwrap_or(-1));
+                    break;
+                }
+                exec::ServerMsg::Error(e) => {
+                    input.abort();
+                    drop(_raw);
+                    bail!("{e}");
+                }
+            },
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    input.abort();
+    code.context("exec ended without an exit code")
+}

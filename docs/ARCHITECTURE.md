@@ -1,7 +1,8 @@
 # Architecture
 
-> Status: **M0**. The spec crate, `agentd` CLI (spec commands) and the app shell
-> exist. Everything marked *(planned)* is designed here but not built yet.
+> Status: **M1**. The spec, driver interface, fake and Docker drivers, policy diff,
+> daemon (socket API, reconcile, approvals, watcher, timeouts) and CLI exist.
+> Everything marked *(planned)* is designed here but not built yet.
 
 ## Principles in one paragraph
 
@@ -17,14 +18,21 @@ state the file does not.
 schema/agent.schema.json     Published JSON Schema (draft 2020-12)
 crates/
   spec/                      agentd-spec: parse, validate, merge+provenance, model, init
-  driver/        (planned)   SandboxDriver trait + types; no runtime libraries
-  driver-fake/   (planned)   In-memory driver for tests
-  driver-docker/ (planned)   bollard-based driver; gVisor tier via runsc
-  policy/        (planned)   Egress decisions, secret↔host binding, block reasons
+  driver/                    SandboxDriver trait, types, Registry, /proc/net/tcp parser;
+                             no runtime libraries
+  driver-fake/               In-memory driver for tests (records calls)
+  driver-docker/             bollard-based driver, hardened containers, gVisor via runsc
+  policy/                    Spec diff classified widen/tighten/neutral (approvals);
+                             egress decisions in M2
+  api/                       Daemon API types + exec WebSocket protocol, session ids
   secrets/       (planned)   SecretSource: macOS Keychain, Secret Service, env://
   proxy/         (planned)   Egress proxy, secret broker, allowlist DNS
-  api/           (planned)   Daemon API types shared by CLI, daemon, Tauri
-  agentd/                    The binary: CLI today; `daemon` and `proxy` modes later
+  agentd/                    The binary + library:
+    src/sandbox.rs           resolved spec → SandboxSpec (mount safety, isolation choice)
+    src/daemon.rs            sessions, up/approval, apply, watcher, timeout/drift tick
+    src/server.rs            axum on the Unix socket; exec over WebSocket
+    src/client.rs            CLI side of the API
+    src/lifecycle.rs         up/status/stop/down/exec commands
 app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/backend.ts         The only module that talks to the host (IPC today,
                              daemon HTTP for the future web console)
@@ -50,7 +58,30 @@ agent.yaml text
 for every leaf, list and list element. `agentd resolve` and the app's bottom
 panel render it.
 
-## Processes *(planned from M1)*
+## Daemon API (built)
+
+HTTP/JSON and WebSocket on the Unix socket (0600, in a directory owned by the
+user and not writable by others). See `crates/api/src/lib.rs` for the routes
+and the exec protocol. `POST /v1/up` returns 409 with the list of changes and a
+digest when the spec widens access. The client shows the changes, asks, and
+resends the request with the digest (D19).
+
+## Reconcile (built)
+
+```
+agentd up / file watcher ──▶ resolve spec ──▶ policy::diff(applied, new)
+                                   │ widen? ──▶ hold (needs approval)
+                                   ▼
+                         sandbox::build ──▶ SandboxSpec + create-digest label
+                                   ▼
+                     apply: none → create+start
+                            digest differs → destroy+create+start
+                            resources differ → update in place
+                            stopped → start
+tick (10s): timeout → stop (expired); missing/stopped while desired → apply
+```
+
+## Processes
 
 ```
  ┌───────────── host ─────────────────────────────────────────────┐
@@ -92,5 +123,9 @@ panel render it.
 - `cargo test`: spec and CLI unit and integration tests, including the M0
   acceptance test (`crates/agentd/tests/init.rs`, using `testdata/nextjs-sample`).
 - `npm run check && npm run build` in `app/`.
-- Docker and gVisor suites *(M1+)* skip without an engine and run against the
-  dedicated VM (D17).
+- `crates/agentd/tests/daemon.rs`: daemon core against the fake driver (approval,
+  in-place vs recreate, watcher rules, timeouts, drift, persistence).
+- `crates/agentd/tests/lifecycle.rs`: the M1 acceptance check through the real CLI
+  and daemon processes, against the fake driver and (when reachable) Docker, plus
+  the gVisor tier. `AGENTD_REQUIRE_DOCKER=1` / `AGENTD_REQUIRE_GVISOR=1` make
+  missing runtimes fail instead of skip (D27).

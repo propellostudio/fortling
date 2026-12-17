@@ -1,0 +1,15 @@
+[package]
+name = "agentd-api"
+description = "Daemon API types shared by the agentd CLI, daemon and desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+agentd-driver = { version = "0.1.0", path = "../driver" }
+agentd-policy = { version = "0.1.0", path = "../policy" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.0"

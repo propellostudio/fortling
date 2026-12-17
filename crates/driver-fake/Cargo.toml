@@ -1,0 +1,18 @@
+[package]
+name = "agentd-driver-fake"
+description = "In-memory sandbox driver for tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+agentd-driver = { version = "0.1.0", path = "../driver" }
+async-trait = "0.1.92"
+bytes = "1.12.2"
+futures-util = "0.3.34"
+tokio = { version = "1.54.2", features = ["io-util", "sync"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }

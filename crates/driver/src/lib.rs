@@ -1,0 +1,327 @@
+//! The sandbox driver interface, like Kubernetes' CRI.
+//!
+//! Everything above this crate (the daemon, the CLI, the app) talks to sandboxes
+//! only through [`SandboxDriver`]. This crate must never depend on a runtime
+//! library (`bollard`, a VM SDK, ...): those live in `driver-*` crates, and only
+//! the `agentd` binary wires them into a [`Registry`].
+//!
+//! Types here describe *what* a sandbox is (image, mounts, limits, isolation
+//! tier), never *how* a particular runtime provides it.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+use futures_core::Stream;
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWrite;
+
+pub mod ports;
+
+pub use ports::{ListeningPort, parse_proc_net_tcp};
+
+/// Label every driver must attach to sandboxes it creates for agentd, holding the
+/// session id. `list` filters on it.
+pub const LABEL_SESSION: &str = "dev.agentd.session";
+/// Label holding the digest of the spec the sandbox was created from.
+pub const LABEL_SPEC_DIGEST: &str = "dev.agentd.spec-digest";
+
+pub type Result<T, E = DriverError> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DriverError {
+    /// The driver does not implement this operation (e.g. snapshots).
+    #[error("{op} is not supported by the {driver} driver")]
+    Unsupported { driver: String, op: &'static str },
+    /// The requested isolation tier is not available on this host.
+    #[error("isolation tier '{tier}' is not available: {reason}")]
+    IsolationUnavailable { tier: Isolation, reason: String },
+    #[error("sandbox '{0}' not found")]
+    NotFound(String),
+    /// The runtime itself is unreachable (daemon down, socket missing, ...).
+    #[error("runtime unavailable: {0}")]
+    Unavailable(String),
+    #[error("invalid sandbox spec: {0}")]
+    InvalidSpec(String),
+    #[error("{0}")]
+    Runtime(String),
+}
+
+/// Isolation tiers, weakest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Isolation {
+    Container,
+    Gvisor,
+}
+
+impl fmt::Display for Isolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Isolation::Container => "container",
+            Isolation::Gvisor => "gvisor",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Resources {
+    /// CPU limit in whole or fractional cores.
+    pub cpus: f64,
+    /// Memory limit in bytes (swap is not granted on top).
+    pub memory_bytes: u64,
+    /// Process count limit.
+    pub pids: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mount {
+    /// Absolute, canonical host path. The daemon has already checked it is allowed.
+    pub host: PathBuf,
+    /// Absolute path inside the sandbox.
+    pub target: String,
+    pub readonly: bool,
+}
+
+/// A tmpfs mount (scratch space that never touches the host).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tmpfs {
+    pub target: String,
+    pub size_bytes: u64,
+}
+
+/// Network attachment. M1 only has `None`; the egress proxy (M2) adds a mode where
+/// the sandbox's only route is the per-sandbox proxy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum NetworkSpec {
+    /// No network interfaces beyond loopback.
+    None,
+}
+
+/// Everything needed to create a sandbox. Runtime-neutral.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SandboxSpec {
+    /// Stable, unique name; also the session id.
+    pub name: String,
+    /// Image reference understood by the driver.
+    pub image: String,
+    pub isolation: Isolation,
+    pub resources: Resources,
+    pub mounts: Vec<Mount>,
+    pub tmpfs: Vec<Tmpfs>,
+    pub network: NetworkSpec,
+    /// Environment for every process in the sandbox. Never contains real secrets.
+    pub env: BTreeMap<String, String>,
+    /// `uid:gid` to run as. Never root.
+    pub user: String,
+    pub workdir: String,
+    pub hostname: String,
+    pub labels: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SandboxState {
+    Created,
+    Running,
+    Stopped,
+    /// The runtime reports something we do not model (paused, restarting, dead...).
+    Other,
+}
+
+/// What the runtime reports about a sandbox.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SandboxInfo {
+    /// Runtime-specific id.
+    pub id: String,
+    pub name: String,
+    pub state: SandboxState,
+    pub image: String,
+    pub isolation: Isolation,
+    /// Limits as the runtime currently enforces them.
+    pub resources: Resources,
+    pub labels: BTreeMap<String, String>,
+    pub started_at: Option<SystemTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecRequest {
+    pub cmd: Vec<String>,
+    pub tty: bool,
+    /// Initial terminal size, when `tty`.
+    pub size: Option<TermSize>,
+    pub env: BTreeMap<String, String>,
+    pub workdir: Option<String>,
+    /// Whether the caller will write to stdin.
+    pub stdin: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecOutput {
+    /// With a TTY, all output arrives as stdout.
+    Stdout(bytes::Bytes),
+    Stderr(bytes::Bytes),
+}
+
+pub type OutputStream = Pin<Box<dyn Stream<Item = Result<ExecOutput>> + Send>>;
+
+/// Out-of-band control of a running exec.
+#[async_trait]
+pub trait ExecControl: Send + Sync {
+    async fn resize(&self, size: TermSize) -> Result<()>;
+    /// Exit code, available once the output stream has ended.
+    async fn exit_code(&self) -> Result<Option<i64>>;
+}
+
+/// A process running in a sandbox.
+pub struct ExecSession {
+    pub stdin: Pin<Box<dyn AsyncWrite + Send>>,
+    pub output: OutputStream,
+    pub control: Arc<dyn ExecControl>,
+}
+
+/// What a driver can do on this host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub isolation: Vec<Isolation>,
+    /// Isolation tiers the driver knows but cannot offer here, with the reason.
+    pub unavailable: Vec<(Isolation, String)>,
+    pub snapshot: bool,
+    pub port_forward: bool,
+}
+
+/// Host-side address a sandbox port is reachable on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardedPort {
+    pub sandbox_port: u16,
+    pub host_addr: std::net::SocketAddr,
+}
+
+/// Opaque handle to an egress proxy the sandbox should route through (M2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyAttachment {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotRef(pub String);
+
+/// The interface every sandbox runtime implements.
+#[async_trait]
+pub trait SandboxDriver: Send + Sync {
+    /// Registry name, e.g. "docker".
+    fn name(&self) -> &str;
+
+    /// What this driver can do on this host. May probe the runtime.
+    async fn capabilities(&self) -> Result<Capabilities>;
+
+    /// Create (but do not start) a sandbox.
+    async fn create(&self, spec: &SandboxSpec) -> Result<SandboxInfo>;
+    async fn start(&self, name: &str) -> Result<()>;
+    async fn stop(&self, name: &str) -> Result<()>;
+    /// Remove the sandbox and everything it owns. Idempotent.
+    async fn destroy(&self, name: &str) -> Result<()>;
+
+    async fn inspect(&self, name: &str) -> Result<Option<SandboxInfo>>;
+    /// Sandboxes this driver created for agentd (carrying [`LABEL_SESSION`]).
+    async fn list(&self) -> Result<Vec<SandboxInfo>>;
+
+    /// Change limits in place, without restarting.
+    async fn update_resources(&self, name: &str, resources: &Resources) -> Result<()>;
+
+    async fn exec(&self, name: &str, req: ExecRequest) -> Result<ExecSession>;
+
+    /// TCP ports processes in the sandbox are listening on.
+    async fn list_listening_ports(&self, name: &str) -> Result<Vec<ListeningPort>>;
+
+    async fn port_forward(&self, _name: &str, _port: u16) -> Result<ForwardedPort> {
+        Err(self.unsupported("port_forward"))
+    }
+
+    async fn attach_network(&self, _name: &str, _proxy: &ProxyAttachment) -> Result<()> {
+        Err(self.unsupported("attach_network"))
+    }
+
+    async fn snapshot(&self, _name: &str) -> Result<SnapshotRef> {
+        Err(self.unsupported("snapshot"))
+    }
+
+    fn unsupported(&self, op: &'static str) -> DriverError {
+        DriverError::Unsupported {
+            driver: self.name().to_string(),
+            op,
+        }
+    }
+}
+
+/// Drivers by name.
+#[derive(Default, Clone)]
+pub struct Registry {
+    drivers: HashMap<String, Arc<dyn SandboxDriver>>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, driver: Arc<dyn SandboxDriver>) {
+        self.drivers.insert(driver.name().to_string(), driver);
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<dyn SandboxDriver>> {
+        self.drivers.get(name).cloned()
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        let mut v: Vec<_> = self.drivers.keys().cloned().collect();
+        v.sort();
+        v
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &Arc<dyn SandboxDriver>> {
+        self.drivers.values()
+    }
+}
+
+/// Collect an exec's output and exit code. For short, non-interactive commands.
+pub async fn run_to_completion(
+    driver: &dyn SandboxDriver,
+    name: &str,
+    cmd: &[&str],
+) -> Result<(i64, Vec<u8>, Vec<u8>)> {
+    use futures_util::StreamExt;
+    let mut s = driver
+        .exec(
+            name,
+            ExecRequest {
+                cmd: cmd.iter().map(|s| s.to_string()).collect(),
+                tty: false,
+                size: None,
+                env: BTreeMap::new(),
+                workdir: None,
+                stdin: false,
+            },
+        )
+        .await?;
+    let (mut out, mut err) = (vec![], vec![]);
+    while let Some(chunk) = s.output.next().await {
+        match chunk? {
+            ExecOutput::Stdout(b) => out.extend_from_slice(&b),
+            ExecOutput::Stderr(b) => err.extend_from_slice(&b),
+        }
+    }
+    let code = s.control.exit_code().await?.unwrap_or(-1);
+    Ok((code, out, err))
+}

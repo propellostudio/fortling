@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "app/src-tauri"]
 # The Tauri backend needs system webview libraries (webkit2gtk on Linux), so plain
 # `cargo build`/`cargo test` skip it; use `--workspace` or build from app/.
-default-members = ["crates/spec", "crates/agentd"]
+default-members = ["crates/spec", "crates/agentd", "crates/api", "crates/driver", "crates/driver-fake", "crates/driver-docker", "crates/policy"]
 
 [workspace.package]
 version = "0.1.0"

@@ -28,8 +28,34 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets
       - run: cargo test
-      # Docker- and gVisor-backed tests skip themselves when no engine is reachable;
-      # the security suite runs for real in the integration job (added in M1/M2).
+      # Docker- and gVisor-backed tests skip here; the jobs below run them for real.
+
+  docker:
+    name: Sandbox integration (Docker${{ matrix.gvisor && ' + gVisor' || '' }})
+    strategy:
+      matrix:
+        gvisor: [false, true]
+    runs-on: ubuntu-latest
+    env:
+      AGENTD_REQUIRE_DOCKER: "1"
+      AGENTD_REQUIRE_GVISOR: ${{ matrix.gvisor && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install gVisor (runsc)
+        if: matrix.gvisor
+        run: |
+          set -euo pipefail
+          URL=https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)
+          wget -q "$URL/runsc" "$URL/runsc.sha512"
+          sha512sum -c runsc.sha512
+          chmod a+rx runsc && sudo mv runsc /usr/local/bin/
+          sudo /usr/local/bin/runsc install
+          sudo systemctl reload docker
+          docker info --format '{{json .Runtimes}}'
+      - run: docker pull node:24-bookworm-slim
+      - run: cargo test -p agentd --test lifecycle -- --nocapture
 
   frontend:
     name: App frontend

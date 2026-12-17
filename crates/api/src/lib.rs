@@ -1,0 +1,212 @@
+//! The daemon's API: HTTP/JSON and WebSocket over a Unix socket.
+//!
+//! | Method | Path                          | Body / protocol            |
+//! |--------|-------------------------------|----------------------------|
+//! | GET    | /v1/version                   | → [`Version`]              |
+//! | POST   | /v1/up                        | [`UpRequest`] → [`UpResponse`], or 409 [`NeedsApproval`] |
+//! | GET    | /v1/sessions                  | → `Vec<`[`SessionStatus`]`>` |
+//! | GET    | /v1/sessions/{id}             | → [`SessionStatus`]        |
+//! | POST   | /v1/sessions/{id}/stop        | → [`SessionStatus`]        |
+//! | POST   | /v1/sessions/{id}/down        | → 204                      |
+//! | GET    | /v1/sessions/{id}/exec        | WebSocket, see [`exec`]    |
+//!
+//! Errors are a non-2xx status with an [`ErrorBody`].
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub use agentd_driver::TermSize;
+pub use agentd_policy::{Change, Direction};
+
+pub const API_VERSION: &str = "v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Version {
+    pub version: String,
+    pub api: String,
+    pub drivers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpRequest {
+    /// Absolute path of the agent.yaml to bring up.
+    pub spec_path: PathBuf,
+    pub profile: Option<String>,
+    /// Digest from a previous [`NeedsApproval`], confirming a person approved
+    /// exactly those changes. Ignored if the spec has changed since.
+    pub approve: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpResponse {
+    pub session: SessionStatus,
+    /// What the reconcile did, e.g. "created", "updated resources", "no changes".
+    pub actions: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Returned with 409 when applying the spec would widen what the sandbox may do.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NeedsApproval {
+    pub session: String,
+    /// All changes against what is applied (or the baseline, for a new session).
+    pub changes: Vec<Change>,
+    /// Pass back as [`UpRequest::approve`].
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    /// Sandbox running and matching the applied spec.
+    Running,
+    /// Stopped on request.
+    Stopped,
+    /// Stopped because `runtime.resources.timeout` elapsed.
+    Expired,
+    /// The runtime has no sandbox for this session.
+    Missing,
+    /// Present but not in a state we expect.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionStatus {
+    pub id: String,
+    pub spec_path: PathBuf,
+    pub profile: Option<String>,
+    pub driver: String,
+    pub phase: Phase,
+    /// Runtime id of the sandbox (changes when it is recreated).
+    pub sandbox_id: Option<String>,
+    pub image: String,
+    pub isolation: String,
+    pub cpus: f64,
+    pub memory_bytes: u64,
+    pub timeout_secs: u64,
+    /// Unix seconds.
+    pub started_at: Option<u64>,
+    /// Unix seconds.
+    pub expires_at: Option<u64>,
+    /// Edits to agent.yaml the daemon has not applied.
+    pub pending: Option<Pending>,
+    pub last_error: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Pending {
+    pub reason: PendingReason,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PendingReason {
+    /// Widens access; run `agentd up` to review and approve.
+    NeedsApproval,
+    /// Needs the sandbox recreated; run `agentd up` to apply.
+    NeedsRestart,
+    /// agent.yaml no longer validates; see `last_error`.
+    Invalid,
+}
+
+/// Session id for an agent.yaml: readable prefix plus a hash of its canonical
+/// path, so two repos with the same name do not collide.
+pub fn session_id(spec_path: &Path) -> String {
+    let dir = spec_path.parent().unwrap_or(spec_path);
+    let base: String = dir
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let base = base.trim_matches('-');
+    let base = if base.is_empty() {
+        "repo"
+    } else {
+        &base[..base.len().min(24)]
+    };
+    let hash = Sha256::digest(spec_path.to_string_lossy().as_bytes());
+    let hex: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("agentd-{}-{hex}", base.trim_end_matches('-'))
+}
+
+/// The exec WebSocket protocol.
+///
+/// 1. Client sends one text frame: [`exec::Start`].
+/// 2. Then, client → server: binary frames are stdin; text frames are
+///    [`exec::ClientMsg`] (resize, eof).
+/// 3. Server → client: binary frames whose first byte is the stream
+///    ([`exec::STDOUT`] or [`exec::STDERR`]) followed by data; finally one text
+///    frame [`exec::ServerMsg::Exit`] (or `Error`), then close.
+pub mod exec {
+    use super::*;
+
+    pub const STDOUT: u8 = 1;
+    pub const STDERR: u8 = 2;
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct Start {
+        pub cmd: Vec<String>,
+        pub tty: bool,
+        pub stdin: bool,
+        pub size: Option<TermSize>,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum ClientMsg {
+        Resize(TermSize),
+        Eof,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum ServerMsg {
+        Exit(Option<i64>),
+        Error(String),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_ids_are_stable_readable_and_distinct() {
+        let a = session_id(Path::new("/home/u/src/My App/agent.yaml"));
+        assert!(a.starts_with("agentd-my-app-"), "{a}");
+        assert_eq!(a, session_id(Path::new("/home/u/src/My App/agent.yaml")));
+        assert_ne!(a, session_id(Path::new("/home/v/src/My App/agent.yaml")));
+        assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+        let long = session_id(Path::new(
+            "/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/agent.yaml",
+        ));
+        assert!(long.len() < 50);
+        assert!(session_id(Path::new("/agent.yaml")).starts_with("agentd-repo-"));
+    }
+
+    #[test]
+    fn exec_messages_are_tagged() {
+        let m = serde_json::to_string(&exec::ClientMsg::Resize(TermSize { cols: 80, rows: 24 }))
+            .unwrap();
+        assert_eq!(m, r#"{"resize":{"cols":80,"rows":24}}"#);
+        assert_eq!(
+            serde_json::to_string(&exec::ClientMsg::Eof).unwrap(),
+            r#""eof""#
+        );
+        assert_eq!(
+            serde_json::to_string(&exec::ServerMsg::Exit(Some(3))).unwrap(),
+            r#"{"exit":3}"#
+        );
+    }
+}

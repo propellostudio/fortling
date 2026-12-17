@@ -162,3 +162,126 @@ The project is Apache-2.0. `deny.toml` (cargo-deny) and
 `scripts/check-npm-licenses.mjs` allow only licenses compatible with distribution
 under Apache-2.0, and CI runs both. MPL-2.0 is allowed as an unmodified
 dependency.
+
+---
+
+## M1 decisions
+
+## D19. First `up` is compared against a baseline
+
+A new session has no applied spec to compare with, so `agentd up` compares the
+repo's spec with a **baseline**: the `standard` preset and an otherwise empty
+file. Anything beyond the baseline (allowed hosts, secrets, read-only host paths,
+a looser preset or isolation tier) needs approval on first `up`. That way a cloned
+repo cannot widen its own sandbox silently. After that, changes are compared with
+the last applied spec.
+
+An approval is a digest of the exact resolved spec and profile that was shown. If
+the file changes between the prompt and the confirmation, the approval no longer
+matches and `up` asks again. `--yes` approves without a prompt. Without a terminal
+and without `--yes`, `up` refuses.
+
+## D20. The daemon keeps "applied", not configuration
+
+For each session the daemon persists the last spec it applied (mode 0600, under
+the state dir), like Kubernetes' last-applied configuration. That record is
+status, so it does not break "the spec is the source of truth": the daemon never
+invents configuration, it only remembers what it acted on, so that edits can be
+classified and drift repaired.
+
+## D21. Sandbox hardening defaults (Docker driver)
+
+- **User:** the host user's `uid:gid`, so files written to `/workspace` have the
+  right owner. Never root: if the daemon itself runs as root, the sandbox runs as
+  `1000:1000`.
+- **Kernel privileges:** `cap_drop: ALL`, `no-new-privileges`, `privileged:
+  false`, a private IPC namespace, and a 4096-process limit.
+- **Memory:** `memory_swap = memory`, so no swap on top of the limit.
+- **Network:** `network_mode: none` in M1. Egress fails closed until M2's proxy
+  exists. Specs that allow egress get a warning; they do not get a network.
+- **Process model:** the container's main process is `sleep infinity` under
+  Docker's init. Agents and commands run through `exec`, so the agent never owns
+  PID 1.
+- **Scratch space:** `HOME=/home/agent` and `/tmp` are tmpfs (1 GiB each, mode
+  1777), so nothing outside `/workspace` persists or touches the host.
+- **Root filesystem:** writable (not read-only), so package managers keep working.
+  Revisit for `strict`.
+
+## D22. Mount safety
+
+- **Canonical paths:** every host path is canonicalized before use, so symlinks
+  cannot point a mount somewhere else.
+- **Workspace:** `workspace.mount` is mounted read-write at `/workspace`. It must
+  not be `/`, your home directory or any directory containing it, or agentd's
+  state dir.
+- **Protected paths:** these must be relative and must resolve **inside** the
+  workspace; a symlink that escapes it is an error. Each is mounted read-only on
+  top of the workspace. `.git/hooks` is created if `.git` exists but the hooks dir
+  does not, so the agent cannot create it. Other missing protected paths produce
+  a warning.
+- **`agent.yaml`:** always mounted read-only (D11).
+- **Extra read-only paths:** `workspace.readonly` entries are mounted at
+  `/mnt/ro/<name>`, with a `-2`, `-3`… suffix on name clashes. They are refused
+  if they are, are inside, or contain credential stores: `~/.ssh`, `~/.aws`,
+  `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.config/gh`,
+  `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.azure`, the
+  keychains, `~/.claude`, `~/.codex` and `~/.gemini`.
+
+## D23. How edits to agent.yaml are applied
+
+The daemon watches the directory of each session's `agent.yaml`, debounced by
+200 ms because editors write in bursts. Each edit is diffed against the applied
+spec:
+
+| Edit | Applied |
+|---|---|
+| Widens anything | No. Held as "needs approval"; `agentd up` shows and asks |
+| Tightens (no widening) | Immediately, even if it recreates the sandbox |
+| Neutral, possible in place (resources, timeout) | Immediately |
+| Neutral, needs a recreate (image, env, driver) | No. Held as "needs restart" until `agentd up`, so the agent isn't killed by surprise |
+| File no longer validates | No. The last good spec stays applied; the error is shown in status |
+
+An edit that both widens and tightens is held as a whole: we never apply part of
+a spec.
+
+## D24. Timeouts and drift
+
+The daemon enforces `runtime.resources.timeout` by **stopping** the sandbox (not
+destroying it) once that much time has passed since it started. An expired
+sandbox is not revived by the drift loop; `agentd up` starts it again and resets
+the clock. Separately, every tick (10 s), a running session whose sandbox has
+disappeared or stopped behind the daemon's back is reconciled back to the applied
+spec. Sessions stopped with `agentd stop` stay stopped.
+
+## D25. gVisor availability
+
+`isolation: gvisor` uses the engine's `runsc` runtime. If the engine lacks it, the
+daemon **degrades to container isolation with a warning on macOS**, and
+**refuses with an install hint on Linux**, where gVisor is installable.
+Silently weakening a requested isolation tier on a platform that supports it would
+break "secure by default".
+
+## D26. Image catalog in M1
+
+`base/node-24`, `base/python-3.13` and `base/go-1.25` map to the upstream
+`node:24-bookworm-slim`, `python:3.13-slim-bookworm` and `golang:1.25-bookworm`
+images, with a warning that agent CLIs are not installed yet. M5 replaces them with
+locally built images (D16). Any other image reference is used as given.
+
+## D27. Testing without and with Docker
+
+- **Fake driver:** `driver-fake` is an in-memory driver. It is registered only
+  when `AGENTD_ENABLE_FAKE_DRIVER=1`, so end-to-end CLI tests can run without a
+  runtime.
+- **Docker and gVisor tests:** these skip with a printed reason when no engine
+  (or no `runsc`) is reachable.
+- **Forcing a real run:** `AGENTD_REQUIRE_DOCKER=1` and `AGENTD_REQUIRE_GVISOR=1`
+  turn those skips into failures. CI sets them, and the test VM should too.
+
+## D28. Reaching a remote Docker engine
+
+bollard is built with its default features: a Unix socket or plain `tcp://`, with
+no TLS and no SSH. Plain TCP to a Docker engine is unauthenticated root on that
+machine, so the test VM must not expose one beyond a private interface. If the VM
+is reached over the network, we enable bollard's TLS or SSH support rather than
+plain TCP. (Open: how the OrbStack VM will be exposed.)

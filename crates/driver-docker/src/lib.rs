@@ -1,0 +1,601 @@
+//! Docker Engine driver.
+//!
+//! Every sandbox is one container, hardened by default:
+//! - runs as a non-root `uid:gid`, with all capabilities dropped and
+//!   `no-new-privileges`;
+//! - has a PID limit, a CPU limit, and a memory limit with no extra swap;
+//! - `network_mode: none` until the egress proxy (M2) provides its only route out;
+//! - has only the bind mounts the daemon passes in, plus tmpfs scratch space;
+//! - runs `sleep infinity` under Docker's init: agent processes are started with
+//!   `exec`, never as the container's main process.
+//!
+//! Isolation tier `gvisor` uses the `runsc` runtime when the engine has it
+//! registered; otherwise `create` fails with `IsolationUnavailable` (the daemon
+//! decides whether to degrade).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use agentd_driver::*;
+use async_trait::async_trait;
+use bollard::Docker;
+use bollard::exec::{StartExecOptions, StartExecResults};
+use bollard::models::{
+    ContainerCreateBody, ContainerUpdateBody, ExecConfig, HostConfig, Mount as DMount,
+    MountTmpfsOptions, MountType,
+};
+use bollard::query_parameters::{
+    CreateContainerOptions, CreateImageOptions, InspectContainerOptions, ListContainersOptions,
+    RemoveContainerOptions, ResizeExecOptions, StopContainerOptions,
+};
+use futures_util::{StreamExt, TryStreamExt};
+
+pub const NAME: &str = "docker";
+const GVISOR_RUNTIME: &str = "runsc";
+const STOP_TIMEOUT_SECS: i32 = 5;
+
+pub struct DockerDriver {
+    docker: Docker,
+}
+
+impl DockerDriver {
+    /// Connect using `DOCKER_HOST` (or the platform default socket). Does not
+    /// contact the engine; call [`DockerDriver::ping`] to check reachability.
+    pub fn connect() -> Result<Self> {
+        let docker =
+            Docker::connect_with_defaults().map_err(|e| DriverError::Unavailable(e.to_string()))?;
+        Ok(Self { docker })
+    }
+
+    pub async fn ping(&self) -> Result<()> {
+        self.docker
+            .ping()
+            .await
+            .map(|_| ())
+            .map_err(|e| DriverError::Unavailable(e.to_string()))
+    }
+
+    async fn has_gvisor(&self) -> Result<bool> {
+        let info = self.docker.info().await.map_err(map_err)?;
+        Ok(info
+            .runtimes
+            .unwrap_or_default()
+            .contains_key(GVISOR_RUNTIME))
+    }
+
+    async fn ensure_image(&self, image: &str) -> Result<()> {
+        if self
+            .docker
+            .inspect_image(
+                image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        tracing::info!(image, "pulling image");
+        let opts = CreateImageOptions {
+            from_image: Some(image.to_string()),
+            ..Default::default()
+        };
+        self.docker
+            .create_image(Some(opts), None, None)
+            .try_for_each(|_| async { Ok(()) })
+            .await
+            .map_err(|e| DriverError::Runtime(format!("pulling {image}: {e}")))
+    }
+}
+
+fn map_err(e: bollard::errors::Error) -> DriverError {
+    use bollard::errors::Error as E;
+    match e {
+        E::DockerResponseServerError {
+            status_code: 404,
+            message,
+        } => DriverError::NotFound(message),
+        E::DockerResponseServerError {
+            status_code,
+            message,
+        } => DriverError::Runtime(format!("docker {status_code}: {message}")),
+        E::HyperResponseError { .. } | E::IOError { .. } | E::SocketNotFoundError(_) => {
+            DriverError::Unavailable(e.to_string())
+        }
+        other => DriverError::Runtime(other.to_string()),
+    }
+}
+
+fn is_not_found(e: &bollard::errors::Error) -> bool {
+    matches!(
+        e,
+        bollard::errors::Error::DockerResponseServerError {
+            status_code: 404,
+            ..
+        }
+    )
+}
+
+/// Build the container definition. Pure, so the hardening is unit-testable
+/// without an engine.
+pub fn container_body(spec: &SandboxSpec) -> Result<ContainerCreateBody> {
+    if spec.user.is_empty()
+        || spec.user == "root"
+        || spec.user == "0"
+        || spec.user.starts_with("0:")
+    {
+        return Err(DriverError::InvalidSpec(
+            "refusing to run a sandbox as root".into(),
+        ));
+    }
+    let mut mounts: Vec<DMount> = spec
+        .mounts
+        .iter()
+        .map(|m| DMount {
+            target: Some(m.target.clone()),
+            source: Some(m.host.to_string_lossy().into_owned()),
+            typ: Some(MountType::BIND),
+            read_only: Some(m.readonly),
+            ..Default::default()
+        })
+        .collect();
+    mounts.extend(spec.tmpfs.iter().map(|t| DMount {
+        target: Some(t.target.clone()),
+        typ: Some(MountType::TMPFS),
+        tmpfs_options: Some(MountTmpfsOptions {
+            size_bytes: Some(t.size_bytes as i64),
+            // World-writable with sticky bit: the sandbox user has no fixed uid.
+            mode: Some(0o1777),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+
+    let network_mode = match spec.network {
+        NetworkSpec::None => "none",
+    };
+    let memory = i64::try_from(spec.resources.memory_bytes)
+        .map_err(|_| DriverError::InvalidSpec("memory limit too large".into()))?;
+
+    let host_config = HostConfig {
+        mounts: Some(mounts),
+        nano_cpus: Some((spec.resources.cpus * 1e9).round() as i64),
+        memory: Some(memory),
+        memory_swap: Some(memory),
+        pids_limit: Some(spec.resources.pids as i64),
+        cap_drop: Some(vec!["ALL".into()]),
+        security_opt: Some(vec!["no-new-privileges:true".into()]),
+        network_mode: Some(network_mode.into()),
+        init: Some(true),
+        privileged: Some(false),
+        ipc_mode: Some("private".into()),
+        runtime: match spec.isolation {
+            Isolation::Container => None,
+            Isolation::Gvisor => Some(GVISOR_RUNTIME.into()),
+        },
+        ..Default::default()
+    };
+
+    Ok(ContainerCreateBody {
+        image: Some(spec.image.clone()),
+        hostname: Some(spec.hostname.clone()),
+        user: Some(spec.user.clone()),
+        working_dir: Some(spec.workdir.clone()),
+        env: Some(spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect()),
+        labels: Some(spec.labels.clone().into_iter().collect::<HashMap<_, _>>()),
+        entrypoint: Some(vec!["sleep".into()]),
+        cmd: Some(vec!["infinity".into()]),
+        stop_timeout: Some(STOP_TIMEOUT_SECS as i64),
+        host_config: Some(host_config),
+        ..Default::default()
+    })
+}
+
+#[async_trait]
+impl SandboxDriver for DockerDriver {
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    async fn capabilities(&self) -> Result<Capabilities> {
+        let gvisor = self.has_gvisor().await?;
+        let mut caps = Capabilities {
+            isolation: vec![Isolation::Container],
+            unavailable: vec![],
+            snapshot: false,
+            port_forward: false,
+        };
+        if gvisor {
+            caps.isolation.push(Isolation::Gvisor);
+        } else {
+            caps.unavailable.push((
+                Isolation::Gvisor,
+                "the Docker engine has no 'runsc' runtime registered (gVisor runs on Linux only)"
+                    .into(),
+            ));
+        }
+        Ok(caps)
+    }
+
+    async fn create(&self, spec: &SandboxSpec) -> Result<SandboxInfo> {
+        let body = container_body(spec)?;
+        if spec.isolation == Isolation::Gvisor && !self.has_gvisor().await? {
+            return Err(DriverError::IsolationUnavailable {
+                tier: Isolation::Gvisor,
+                reason: "the Docker engine has no 'runsc' runtime registered".into(),
+            });
+        }
+        self.ensure_image(&spec.image).await?;
+        let opts = CreateContainerOptions {
+            name: Some(spec.name.clone()),
+            ..Default::default()
+        };
+        self.docker
+            .create_container(Some(opts), body)
+            .await
+            .map_err(map_err)?;
+        self.inspect(&spec.name).await?.ok_or_else(|| {
+            DriverError::Runtime(format!("created '{}' but cannot inspect it", spec.name))
+        })
+    }
+
+    async fn start(&self, name: &str) -> Result<()> {
+        self.docker
+            .start_container(name, None)
+            .await
+            .map(|_| ())
+            .map_err(map_err)
+    }
+
+    async fn stop(&self, name: &str) -> Result<()> {
+        let opts = StopContainerOptions {
+            t: Some(STOP_TIMEOUT_SECS),
+            ..Default::default()
+        };
+        match self.docker.stop_container(name, Some(opts)).await {
+            Ok(_) => Ok(()),
+            // 304: already stopped.
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 304, ..
+            }) => Ok(()),
+            Err(e) => Err(map_err(e)),
+        }
+    }
+
+    async fn destroy(&self, name: &str) -> Result<()> {
+        let opts = RemoveContainerOptions {
+            force: true,
+            v: true,
+            ..Default::default()
+        };
+        match self.docker.remove_container(name, Some(opts)).await {
+            Err(e) if !is_not_found(&e) => Err(map_err(e)),
+            _ => Ok(()),
+        }
+    }
+
+    async fn inspect(&self, name: &str) -> Result<Option<SandboxInfo>> {
+        let c = match self
+            .docker
+            .inspect_container(name, None::<InspectContainerOptions>)
+            .await
+        {
+            Ok(c) => c,
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(map_err(e)),
+        };
+        let st = c.state.unwrap_or_default();
+        let hc = c.host_config.unwrap_or_default();
+        let cfg = c.config.unwrap_or_default();
+        let state = if st.running == Some(true) {
+            SandboxState::Running
+        } else {
+            match st.status.map(|s| s.to_string()).as_deref() {
+                Some("created") => SandboxState::Created,
+                Some("exited") | Some("stopped") => SandboxState::Stopped,
+                _ => SandboxState::Other,
+            }
+        };
+        Ok(Some(SandboxInfo {
+            id: c.id.unwrap_or_default(),
+            name: c
+                .name
+                .unwrap_or_default()
+                .trim_start_matches('/')
+                .to_string(),
+            state,
+            image: cfg.image.unwrap_or_default(),
+            isolation: if hc.runtime.as_deref() == Some(GVISOR_RUNTIME) {
+                Isolation::Gvisor
+            } else {
+                Isolation::Container
+            },
+            resources: Resources {
+                cpus: hc.nano_cpus.unwrap_or(0) as f64 / 1e9,
+                memory_bytes: hc.memory.unwrap_or(0).max(0) as u64,
+                pids: hc.pids_limit.unwrap_or(0).max(0) as u32,
+            },
+            labels: cfg.labels.unwrap_or_default().into_iter().collect(),
+            started_at: if state == SandboxState::Running {
+                st.started_at.as_deref().and_then(parse_rfc3339)
+            } else {
+                None
+            },
+        }))
+    }
+
+    async fn list(&self) -> Result<Vec<SandboxInfo>> {
+        let opts = ListContainersOptions {
+            all: true,
+            filters: Some(HashMap::from([(
+                "label".to_string(),
+                vec![LABEL_SESSION.to_string()],
+            )])),
+            ..Default::default()
+        };
+        let summaries = self
+            .docker
+            .list_containers(Some(opts))
+            .await
+            .map_err(map_err)?;
+        let mut out = vec![];
+        for s in summaries {
+            if let Some(id) = s.id
+                && let Some(info) = self.inspect(&id).await?
+            {
+                out.push(info);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn update_resources(&self, name: &str, r: &Resources) -> Result<()> {
+        let memory = i64::try_from(r.memory_bytes)
+            .map_err(|_| DriverError::InvalidSpec("memory limit too large".into()))?;
+        let body = ContainerUpdateBody {
+            nano_cpus: Some((r.cpus * 1e9).round() as i64),
+            memory: Some(memory),
+            memory_swap: Some(memory),
+            pids_limit: Some(r.pids as i64),
+            ..Default::default()
+        };
+        self.docker
+            .update_container(name, body)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn exec(&self, name: &str, req: ExecRequest) -> Result<ExecSession> {
+        let config = ExecConfig {
+            attach_stdin: Some(req.stdin),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(req.tty),
+            console_size: req.size.map(|s| vec![s.rows as usize, s.cols as usize]),
+            env: Some(req.env.iter().map(|(k, v)| format!("{k}={v}")).collect()),
+            cmd: Some(req.cmd.clone()),
+            working_dir: req.workdir.clone(),
+            privileged: Some(false),
+            ..Default::default()
+        };
+        let created = self
+            .docker
+            .create_exec(name, config)
+            .await
+            .map_err(map_err)?;
+        let opts = StartExecOptions {
+            detach: false,
+            tty: req.tty,
+            output_capacity: None,
+        };
+        let StartExecResults::Attached { output, input } = self
+            .docker
+            .start_exec(&created.id, Some(opts))
+            .await
+            .map_err(map_err)?
+        else {
+            return Err(DriverError::Runtime("exec started detached".into()));
+        };
+        let output = output
+            .filter_map(|r| async move {
+                match r {
+                    Ok(bollard::container::LogOutput::StdOut { message })
+                    | Ok(bollard::container::LogOutput::Console { message }) => {
+                        Some(Ok(ExecOutput::Stdout(message)))
+                    }
+                    Ok(bollard::container::LogOutput::StdErr { message }) => {
+                        Some(Ok(ExecOutput::Stderr(message)))
+                    }
+                    Ok(bollard::container::LogOutput::StdIn { .. }) => None,
+                    Err(e) => Some(Err(map_err(e))),
+                }
+            })
+            .boxed();
+        Ok(ExecSession {
+            stdin: input,
+            output,
+            control: Arc::new(DockerExec {
+                docker: self.docker.clone(),
+                id: created.id,
+            }),
+        })
+    }
+
+    async fn list_listening_ports(&self, name: &str) -> Result<Vec<ListeningPort>> {
+        // tcp6 is missing when IPv6 is disabled; cat still prints tcp and exits 1.
+        let (_, out, _) =
+            run_to_completion(self, name, &["cat", "/proc/net/tcp", "/proc/net/tcp6"]).await?;
+        Ok(parse_proc_net_tcp(&String::from_utf8_lossy(&out)))
+    }
+}
+
+struct DockerExec {
+    docker: Docker,
+    id: String,
+}
+
+#[async_trait]
+impl ExecControl for DockerExec {
+    async fn resize(&self, size: TermSize) -> Result<()> {
+        let opts = ResizeExecOptions {
+            h: size.rows as i32,
+            w: size.cols as i32,
+        };
+        self.docker
+            .resize_exec(&self.id, opts)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn exit_code(&self) -> Result<Option<i64>> {
+        // The output stream can end a moment before the engine records the exit.
+        for _ in 0..20 {
+            let r = self.docker.inspect_exec(&self.id).await.map_err(map_err)?;
+            if r.running != Some(true) {
+                return Ok(r.exit_code);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok(None)
+    }
+}
+
+/// Parse Docker's RFC 3339 timestamps (`2026-12-17T10:00:00.123456789Z`). Returns
+/// `None` for Docker's zero time (`0001-01-01T00:00:00Z`) and anything unparsable.
+pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
+    let (date, rest) = s.split_once('T')?;
+    let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, mo, da) = (d.next()??, d.next()??, d.next()??);
+    if y < 1970 {
+        return None;
+    }
+    // Time, optional fraction, then Z or ±hh:mm.
+    let (time, offset_secs) = if let Some(t) = rest.strip_suffix('Z') {
+        (t, 0)
+    } else {
+        let idx = rest.rfind(['+', '-'])?;
+        let (t, off) = rest.split_at(idx);
+        let sign = if off.starts_with('-') { -1 } else { 1 };
+        let (oh, om) = off[1..].split_once(':')?;
+        (
+            t,
+            sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60),
+        )
+    };
+    let (hms, frac) = time.split_once('.').unwrap_or((time, ""));
+    let mut t = hms.splitn(3, ':').map(|p| p.parse::<i64>().ok());
+    let (h, mi, se) = (t.next()??, t.next()??, t.next()??);
+    let nanos: u32 = if frac.is_empty() {
+        0
+    } else {
+        format!("{:0<9}", &frac[..frac.len().min(9)]).parse().ok()?
+    };
+    // Days from civil (Howard Hinnant's algorithm).
+    let y2 = if mo <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + da - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86400 + h * 3600 + mi * 60 + se - offset_secs;
+    let secs = u64::try_from(secs).ok()?;
+    Some(UNIX_EPOCH + Duration::new(secs, nanos))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn spec() -> SandboxSpec {
+        SandboxSpec {
+            name: "agentd-x".into(),
+            image: "node:24-bookworm-slim".into(),
+            isolation: Isolation::Container,
+            resources: Resources {
+                cpus: 1.5,
+                memory_bytes: 2 << 30,
+                pids: 4096,
+            },
+            mounts: vec![Mount {
+                host: "/repo".into(),
+                target: "/workspace".into(),
+                readonly: false,
+            }],
+            tmpfs: vec![Tmpfs {
+                target: "/home/agent".into(),
+                size_bytes: 1 << 30,
+            }],
+            network: NetworkSpec::None,
+            env: BTreeMap::from([("HOME".into(), "/home/agent".into())]),
+            user: "1000:1000".into(),
+            workdir: "/workspace".into(),
+            hostname: "x".into(),
+            labels: BTreeMap::from([(LABEL_SESSION.into(), "x".into())]),
+        }
+    }
+
+    #[test]
+    fn container_is_hardened() {
+        let b = container_body(&spec()).unwrap();
+        let hc = b.host_config.unwrap();
+        assert_eq!(hc.cap_drop, Some(vec!["ALL".into()]));
+        assert_eq!(hc.security_opt, Some(vec!["no-new-privileges:true".into()]));
+        assert_eq!(hc.network_mode.as_deref(), Some("none"));
+        assert_eq!(hc.privileged, Some(false));
+        assert_eq!(hc.nano_cpus, Some(1_500_000_000));
+        assert_eq!(hc.memory, Some(2 << 30));
+        assert_eq!(hc.memory_swap, hc.memory, "no swap beyond the memory limit");
+        assert_eq!(hc.pids_limit, Some(4096));
+        assert!(hc.binds.is_none(), "only typed mounts, never raw binds");
+        assert!(hc.runtime.is_none());
+        let mounts = hc.mounts.unwrap();
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].typ, Some(MountType::BIND));
+        assert_eq!(mounts[1].typ, Some(MountType::TMPFS));
+        assert_eq!(b.user.as_deref(), Some("1000:1000"));
+        assert_eq!(b.entrypoint, Some(vec!["sleep".to_string()]));
+        assert!(hc.port_bindings.is_none() && hc.publish_all_ports.is_none());
+    }
+
+    #[test]
+    fn gvisor_selects_runsc() {
+        let mut s = spec();
+        s.isolation = Isolation::Gvisor;
+        assert_eq!(
+            container_body(&s)
+                .unwrap()
+                .host_config
+                .unwrap()
+                .runtime
+                .as_deref(),
+            Some("runsc")
+        );
+    }
+
+    #[test]
+    fn refuses_root() {
+        for u in ["", "root", "0", "0:0"] {
+            let mut s = spec();
+            s.user = u.into();
+            assert!(container_body(&s).is_err(), "{u:?}");
+        }
+    }
+
+    #[test]
+    fn rfc3339() {
+        let t = parse_rfc3339("2026-12-17T10:00:00.5Z").unwrap();
+        assert_eq!(
+            t.duration_since(UNIX_EPOCH).unwrap(),
+            Duration::new(1_797_501_600, 500_000_000)
+        );
+        assert_eq!(
+            parse_rfc3339("2026-12-17T12:00:00+02:00"),
+            parse_rfc3339("2026-12-17T10:00:00Z")
+        );
+        assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(UNIX_EPOCH));
+        assert!(parse_rfc3339("0001-01-01T00:00:00Z").is_none());
+        assert!(parse_rfc3339("nonsense").is_none());
+    }
+}

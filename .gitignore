@@ -2,3 +2,5 @@
 node_modules/
 /app/dist/
 .DS_Store
+/target-mac/
+/app/target-mac/

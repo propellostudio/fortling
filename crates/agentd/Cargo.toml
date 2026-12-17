@@ -8,11 +8,34 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+agentd-api = { version = "0.1.0", path = "../api" }
+agentd-driver = { version = "0.1.0", path = "../driver" }
+agentd-driver-docker = { version = "0.1.0", path = "../driver-docker" }
+agentd-driver-fake = { version = "0.1.0", path = "../driver-fake" }
+agentd-policy = { version = "0.1.0", path = "../policy" }
 agentd-spec.workspace = true
 anyhow = "1.0.105"
+axum = { version = "0.8.9", features = ["ws"] }
+bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
+crossterm = "0.29.0"
+futures-util = "0.3.34"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+libc = "0.2.191"
+notify = "8.2.1"
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.0"
+tokio = { version = "1.54.2", features = ["full"] }
+tokio-tungstenite = "0.30.0"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
 jsonschema = { version = "0.66.1", default-features = false }
+futures-util = "0.3.34"
+tokio = { version = "1.54.2", features = ["full"] }
+agentd-driver-docker = { path = "../driver-docker" }

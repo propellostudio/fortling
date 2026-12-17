@@ -1,8 +1,10 @@
 //! `agentd`: one binary for the daemon and the CLI.
 //!
-//! M0 ships the spec-only commands (`init`, `validate`, `resolve`, `schema`), which
-//! run locally without a daemon. Lifecycle commands (`daemon`, `up`, `exec`, ...)
-//! arrive in M1 and talk to the daemon over its Unix socket.
+//! Spec commands (`init`, `validate`, `resolve`, `schema`) run locally. `daemon`
+//! runs the daemon; the lifecycle commands (`up`, `status`, `stop`, `down`,
+//! `exec`) talk to it over its Unix socket.
+
+mod lifecycle;
 
 use std::fs;
 use std::io::Write;
@@ -55,6 +57,52 @@ enum Command {
     },
     /// Print the JSON Schema for agent.yaml.
     Schema,
+    /// Run the daemon in the foreground.
+    Daemon,
+    /// Create or update the sandbox for agent.yaml (asks before widening access).
+    Up {
+        #[command(flatten)]
+        target: Target,
+        /// Approve changes that widen access without asking.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Show sessions and their sandboxes.
+    #[command(alias = "ps")]
+    Status {
+        /// Show every session, not just this repo's.
+        #[arg(long, short)]
+        all: bool,
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop this repo's sandbox (keeps it; `up` starts it again).
+    Stop {
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+    },
+    /// Remove this repo's sandbox and forget the session.
+    Down {
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+    },
+    /// Run a command in this repo's sandbox.
+    Exec {
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// Allocate a terminal (default: when stdin and stdout are terminals).
+        #[arg(long, short = 't', overrides_with = "no_tty")]
+        tty: bool,
+        #[arg(long = "no-tty", short = 'T')]
+        no_tty: bool,
+        /// Forward stdin (default: on).
+        #[arg(long = "no-stdin")]
+        no_stdin: bool,
+        #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
+        cmd: Vec<String>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -79,7 +127,7 @@ fn agent_names() -> clap::builder::PossibleValuesParser {
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e:#}");
             ExitCode::FAILURE
@@ -87,8 +135,72 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli) -> Result<ExitCode> {
+    let rt = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+    };
     match cli.command {
+        Command::Daemon => rt()?
+            .block_on(lifecycle::daemon())
+            .map(|_| ExitCode::SUCCESS),
+        Command::Up { target, yes } => {
+            let path = spec_path(target.file.as_deref())?;
+            rt()?
+                .block_on(lifecycle::up(&path, target.profile, yes))
+                .map(|_| ExitCode::SUCCESS)
+        }
+        Command::Status { all, file, json } => {
+            let path = if all {
+                None
+            } else {
+                Some(spec_path(file.as_deref())?)
+            };
+            rt()?
+                .block_on(lifecycle::status(path.as_deref(), json))
+                .map(|_| ExitCode::SUCCESS)
+        }
+        Command::Stop { file } => {
+            let path = spec_path(file.as_deref())?;
+            rt()?
+                .block_on(lifecycle::stop(&path))
+                .map(|_| ExitCode::SUCCESS)
+        }
+        Command::Down { file } => {
+            let path = spec_path(file.as_deref())?;
+            rt()?
+                .block_on(lifecycle::down(&path))
+                .map(|_| ExitCode::SUCCESS)
+        }
+        Command::Exec {
+            file,
+            tty,
+            no_tty,
+            no_stdin,
+            cmd,
+        } => {
+            use std::io::IsTerminal;
+            let path = spec_path(file.as_deref())?;
+            let tty = if no_tty {
+                false
+            } else {
+                tty || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+            };
+            let rt = rt()?;
+            let code = rt.block_on(lifecycle::exec(&path, cmd, tty, !no_stdin));
+            // Reading stdin occupies a blocking thread that only returns on input
+            // or EOF; do not wait for it (an open pipe would hang us forever).
+            rt.shutdown_background();
+            let code = code?;
+            Ok(ExitCode::from(code.clamp(0, 255) as u8))
+        }
+        other => run_spec(other).map(|_| ExitCode::SUCCESS),
+    }
+}
+
+fn run_spec(command: Command) -> Result<()> {
+    match command {
         Command::Init {
             dir,
             agent,
@@ -122,7 +234,19 @@ fn run(cli: Cli) -> Result<()> {
             print!("{}", agentd_spec::SCHEMA_JSON);
             Ok(())
         }
+        _ => unreachable!("lifecycle commands are handled in run()"),
     }
+}
+
+/// Canonical path of the agent.yaml a lifecycle command acts on.
+fn spec_path(file: Option<&Path>) -> Result<PathBuf> {
+    let p = match file {
+        Some(p) => p.to_path_buf(),
+        None => find_spec(&std::env::current_dir()?).with_context(|| {
+            format!("no {SPEC_FILE_NAME} here or in any parent (run `agentd init`)")
+        })?,
+    };
+    p.canonicalize().with_context(|| format!("{}", p.display()))
 }
 
 fn cmd_init(dir: &Path, agent: &str, force: bool, print: bool) -> Result<()> {
