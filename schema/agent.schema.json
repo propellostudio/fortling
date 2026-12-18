@@ -113,6 +113,10 @@
           "additionalProperties": false,
           "properties": {
             "default": { "enum": ["deny", "allow"] },
+            "privateNetworks": {
+              "description": "Whether allowed hosts may resolve to private addresses (RFC 1918, ULA, CGNAT), e.g. an internal registry. Loopback and link-local (cloud metadata) addresses are always refused.",
+              "enum": ["deny", "allow"]
+            },
             "allow": { "$ref": "#/$defs/hostList" },
             "allow+": { "$ref": "#/$defs/hostList" }
           }

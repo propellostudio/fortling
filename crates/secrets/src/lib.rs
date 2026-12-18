@@ -1,0 +1,272 @@
+//! Secret references and where their values come from.
+//!
+//! A spec names a secret by reference (`keychain://<service>/<account>` or
+//! `env://<VAR>`), never by value. The daemon resolves references here, hands the
+//! values to the egress proxy, and gives the sandbox only [`placeholder`]s.
+//!
+//! Backends: the macOS Keychain, the Linux Secret Service (GNOME Keyring, KWallet,
+//! KeePassXC...) through the same `keychain://` scheme, and the daemon's own
+//! environment for `env://` (weaker, intended for CI and tests).
+
+use std::fmt;
+use std::str::FromStr;
+
+/// Prefix of every placeholder, so they are easy to recognise in logs and code.
+pub const PLACEHOLDER_PREFIX: &str = "agp_placeholder_";
+
+#[derive(Debug, thiserror::Error)]
+pub enum SecretError {
+    #[error(
+        "invalid secret reference '{0}' (expected keychain://<service>/<account> or env://<VAR>)"
+    )]
+    Invalid(String),
+    #[error("{0} not found")]
+    NotFound(String),
+    #[error("{uri}: {reason}")]
+    Unavailable { uri: String, reason: String },
+    #[error("{0} is read-only: set the variable in the daemon's environment instead")]
+    ReadOnly(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SecretRef {
+    Keychain { service: String, account: String },
+    Env(String),
+}
+
+impl FromStr for SecretRef {
+    type Err = SecretError;
+
+    fn from_str(s: &str) -> Result<Self, SecretError> {
+        let bad = || SecretError::Invalid(s.to_string());
+        if let Some(rest) = s.strip_prefix("keychain://") {
+            let (service, account) = rest.split_once('/').ok_or_else(bad)?;
+            let clean = |x: &str| !x.is_empty() && !x.chars().any(char::is_whitespace);
+            if !clean(service) || !clean(account) {
+                return Err(bad());
+            }
+            return Ok(SecretRef::Keychain {
+                service: service.into(),
+                account: account.into(),
+            });
+        }
+        if let Some(var) = s.strip_prefix("env://") {
+            let mut chars = var.chars();
+            let first_ok = chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+            if !first_ok || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(bad());
+            }
+            return Ok(SecretRef::Env(var.into()));
+        }
+        Err(bad())
+    }
+}
+
+impl fmt::Display for SecretRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SecretRef::Keychain { service, account } => write!(f, "keychain://{service}/{account}"),
+            SecretRef::Env(v) => write!(f, "env://{v}"),
+        }
+    }
+}
+
+/// A secret value. Its `Debug` never prints it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    pub fn new(v: impl Into<String>) -> Self {
+        SecretValue(v.into())
+    }
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretValue(<redacted>)")
+    }
+}
+
+/// Where values come from. Blocking: call from a blocking context.
+pub trait SecretStore: Send + Sync {
+    fn get(&self, r: &SecretRef) -> Result<SecretValue, SecretError>;
+    fn set(&self, r: &SecretRef, value: &SecretValue) -> Result<(), SecretError>;
+}
+
+/// The OS keychain for `keychain://`, the process environment for `env://`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemStore;
+
+impl SecretStore for SystemStore {
+    fn get(&self, r: &SecretRef) -> Result<SecretValue, SecretError> {
+        match r {
+            SecretRef::Env(var) => match std::env::var(var) {
+                Ok(v) if !v.is_empty() => Ok(SecretValue(v)),
+                _ => Err(SecretError::NotFound(r.to_string())),
+            },
+            SecretRef::Keychain { service, account } => keychain::get(r, service, account),
+        }
+    }
+
+    fn set(&self, r: &SecretRef, value: &SecretValue) -> Result<(), SecretError> {
+        match r {
+            SecretRef::Env(_) => Err(SecretError::ReadOnly(r.to_string())),
+            SecretRef::Keychain { service, account } => keychain::set(r, service, account, value),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod keychain {
+    use super::*;
+
+    fn entry(r: &SecretRef, service: &str, account: &str) -> Result<keyring::Entry, SecretError> {
+        keyring::Entry::new(service, account).map_err(|e| unavailable(r, e))
+    }
+
+    fn unavailable(r: &SecretRef, e: keyring::Error) -> SecretError {
+        match e {
+            keyring::Error::NoEntry => SecretError::NotFound(r.to_string()),
+            e => SecretError::Unavailable {
+                uri: r.to_string(),
+                reason: e.to_string(),
+            },
+        }
+    }
+
+    pub fn get(r: &SecretRef, service: &str, account: &str) -> Result<SecretValue, SecretError> {
+        entry(r, service, account)?
+            .get_password()
+            .map(SecretValue)
+            .map_err(|e| unavailable(r, e))
+    }
+
+    pub fn set(
+        r: &SecretRef,
+        service: &str,
+        account: &str,
+        v: &SecretValue,
+    ) -> Result<(), SecretError> {
+        entry(r, service, account)?
+            .set_password(v.expose())
+            .map_err(|e| unavailable(r, e))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod keychain {
+    use super::*;
+
+    pub fn get(r: &SecretRef, _: &str, _: &str) -> Result<SecretValue, SecretError> {
+        Err(SecretError::Unavailable {
+            uri: r.to_string(),
+            reason: "no keychain backend on this platform".into(),
+        })
+    }
+
+    pub fn set(r: &SecretRef, _: &str, _: &str, _: &SecretValue) -> Result<(), SecretError> {
+        get(r, "", "").map(|_| ())
+    }
+}
+
+/// A fresh, random placeholder: `agp_placeholder_` + 32 hex digits (128 bits), so
+/// it cannot be guessed and never collides with real content.
+pub fn placeholder() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("OS random source");
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{PLACEHOLDER_PREFIX}{hex}")
+}
+
+/// An in-memory store for tests.
+#[derive(Debug, Default)]
+pub struct MemoryStore(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+impl SecretStore for MemoryStore {
+    fn get(&self, r: &SecretRef) -> Result<SecretValue, SecretError> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&r.to_string())
+            .cloned()
+            .map(SecretValue)
+            .ok_or_else(|| SecretError::NotFound(r.to_string()))
+    }
+
+    fn set(&self, r: &SecretRef, value: &SecretValue) -> Result<(), SecretError> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(r.to_string(), value.expose().to_string());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_references() {
+        assert_eq!(
+            "keychain://agentd/anthropic-api-key"
+                .parse::<SecretRef>()
+                .unwrap(),
+            SecretRef::Keychain {
+                service: "agentd".into(),
+                account: "anthropic-api-key".into()
+            }
+        );
+        assert_eq!(
+            "env://ANTHROPIC_API_KEY".parse::<SecretRef>().unwrap(),
+            SecretRef::Env("ANTHROPIC_API_KEY".into())
+        );
+        for bad in [
+            "sk-ant-literal",
+            "keychain://only-service",
+            "keychain:///acct",
+            "keychain://svc/ ",
+            "env://",
+            "env://1X",
+            "env://A-B",
+            "file:///etc/passwd",
+        ] {
+            assert!(bad.parse::<SecretRef>().is_err(), "{bad}");
+        }
+        let r: SecretRef = "keychain://a/b/c".parse().unwrap();
+        assert_eq!(r.to_string(), "keychain://a/b/c");
+    }
+
+    #[test]
+    fn env_backend() {
+        // SAFETY: test-only, unique variable name.
+        unsafe { std::env::set_var("AGENTD_TEST_SECRET_ENV_BACKEND", "v1") };
+        let r: SecretRef = "env://AGENTD_TEST_SECRET_ENV_BACKEND".parse().unwrap();
+        assert_eq!(SystemStore.get(&r).unwrap().expose(), "v1");
+        assert!(matches!(
+            SystemStore.get(&"env://AGENTD_TEST_UNSET_X".parse().unwrap()),
+            Err(SecretError::NotFound(_))
+        ));
+        assert!(matches!(
+            SystemStore.set(&r, &SecretValue::new("x")),
+            Err(SecretError::ReadOnly(_))
+        ));
+    }
+
+    #[test]
+    fn placeholders_are_random_and_recognisable() {
+        let (a, b) = (placeholder(), placeholder());
+        assert_ne!(a, b);
+        assert!(a.starts_with(PLACEHOLDER_PREFIX));
+        assert_eq!(a.len(), PLACEHOLDER_PREFIX.len() + 32);
+        assert_eq!(
+            format!("{:?}", SecretValue::new("sk")),
+            "SecretValue(<redacted>)"
+        );
+    }
+}

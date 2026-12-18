@@ -1,0 +1,8 @@
+[package]
+name = "agentd-hostmatch"
+description = "Hostname pattern matching shared by the spec checks and the egress proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true

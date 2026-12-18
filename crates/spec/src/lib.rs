@@ -10,7 +10,7 @@
 //! It has no I/O beyond reading the repo for `init`, and no runtime dependencies.
 
 pub mod error;
-pub mod host;
+pub use agentd_hostmatch as host;
 pub mod init;
 pub mod load;
 pub mod merge;

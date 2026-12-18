@@ -40,6 +40,7 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/sessions/{id}/stop", post(stop))
         .route("/v1/sessions/{id}/down", post(down))
         .route("/v1/sessions/{id}/exec", get(exec_ws))
+        .route("/v1/sessions/{id}/log", get(log))
         .with_state(daemon)
 }
 
@@ -83,6 +84,25 @@ async fn down(State(d): State<AppState>, UrlPath(id): UrlPath<String>) -> Respon
     match d.down(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => err(StatusCode::NOT_FOUND, format!("no session '{id}'")),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct LogQuery {
+    tail: Option<usize>,
+}
+
+async fn log(
+    State(d): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    axum::extract::Query(q): axum::extract::Query<LogQuery>,
+) -> Response {
+    if d.status(&id).await.is_none() {
+        return err(StatusCode::NOT_FOUND, format!("no session '{id}'"));
+    }
+    match d.log(&id, q.tail.unwrap_or(50).min(10_000)) {
+        Ok(v) => Json(v).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }

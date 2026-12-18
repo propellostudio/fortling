@@ -14,6 +14,7 @@ workspace:
 network:
   egress:
     default: deny
+    privateNetworks: deny
     allow: []
 preview:
   ports: auto

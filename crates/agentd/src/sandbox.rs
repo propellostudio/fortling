@@ -8,10 +8,13 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use agentd_driver::{
-    Isolation, LABEL_SESSION, LABEL_SPEC_DIGEST, Mount, NetworkSpec, Resources, SandboxSpec, Tmpfs,
+    Isolation, LABEL_SESSION, LABEL_SPEC_DIGEST, Mount, NetworkSpec, ProxySpec, Resources,
+    SandboxSpec, Tmpfs,
 };
 use agentd_spec::ResolvedSpec;
-use agentd_spec::model::{EgressDefault, Isolation as SpecIsolation};
+use agentd_spec::model::Isolation as SpecIsolation;
+
+use crate::egress::{BUNDLE_TARGET, CA_TARGET};
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
@@ -73,11 +76,22 @@ pub struct HostContext {
     pub extra_denied: Vec<PathBuf>,
 }
 
+/// How a sandbox with egress or secrets is wired (prepared by the daemon).
+#[derive(Debug, Clone)]
+pub struct NetPlan {
+    pub proxy: ProxySpec,
+    /// Secret name → the placeholder the sandbox sees.
+    pub placeholders: BTreeMap<String, String>,
+    /// Host paths of the trust bundle and the sandbox CA, when secrets exist.
+    pub trust: Option<(PathBuf, PathBuf)>,
+}
+
 pub fn build(
     session: &str,
     spec_path: &Path,
     spec: &ResolvedSpec,
     host: &HostContext,
+    net: Option<&NetPlan>,
 ) -> Result<Desired> {
     let mut warnings = vec![];
     let spec_path = spec_path
@@ -174,18 +188,28 @@ pub fn build(
         }
     }
 
-    // Network: nothing until the egress proxy exists (M2). Fail closed.
-    let egress_wanted = spec.network.egress.default == EgressDefault::Allow
-        || !spec.network.egress.allow.is_empty();
-    if egress_wanted {
-        warnings.push(
-            "network egress is not available yet (egress proxy arrives in M2): the sandbox has no network".into(),
-        );
-    }
-    if !spec.secrets.is_empty() {
-        warnings
-            .push("secrets are not provided to the sandbox until the secret broker (M2)".into());
-    }
+    // Network: none at all unless something is allowed; otherwise only the proxy.
+    let network = match net {
+        None if crate::egress::needs_proxy(spec) => {
+            bail!("internal error: this spec needs an egress proxy plan")
+        }
+        None => NetworkSpec::None,
+        Some(plan) => {
+            if let Some((bundle, ca)) = &plan.trust {
+                mounts.push(Mount {
+                    host: bundle.clone(),
+                    target: BUNDLE_TARGET.into(),
+                    readonly: true,
+                });
+                mounts.push(Mount {
+                    host: ca.clone(),
+                    target: CA_TARGET.into(),
+                    readonly: true,
+                });
+            }
+            NetworkSpec::Proxied(plan.proxy.clone())
+        }
+    };
 
     let (image, image_warning) = resolve_image(&spec.runtime.image);
     warnings.extend(image_warning);
@@ -193,6 +217,28 @@ pub fn build(
     let mut env: BTreeMap<String, String> = spec.agent.env.clone().into_iter().collect();
     env.insert("HOME".into(), HOME.into());
     env.insert("AGENTD_SESSION".into(), session.into());
+    if let Some(plan) = net {
+        // Placeholders only: the real values never enter the sandbox.
+        for name in spec.secrets.keys() {
+            let p = plan
+                .placeholders
+                .get(name)
+                .with_context(|| format!("no placeholder for secret {name}"))?;
+            env.insert(name.clone(), p.clone());
+        }
+        if plan.trust.is_some() {
+            env.insert("NODE_EXTRA_CA_CERTS".into(), CA_TARGET.into());
+            for var in [
+                "SSL_CERT_FILE",
+                "REQUESTS_CA_BUNDLE",
+                "CURL_CA_BUNDLE",
+                "GIT_SSL_CAINFO",
+                "PIP_CERT",
+            ] {
+                env.insert(var.into(), BUNDLE_TARGET.into());
+            }
+        }
+    }
 
     let mut sandbox = SandboxSpec {
         name: session.into(),
@@ -214,7 +260,7 @@ pub fn build(
                 size_bytes: SCRATCH_BYTES,
             },
         ],
-        network: NetworkSpec::None,
+        network,
         env,
         user: host.user.clone(),
         workdir: WORKSPACE.into(),
@@ -390,9 +436,13 @@ mod tests {
     }
 
     fn build_yaml(r: &Repo, h: &HostContext) -> Result<Desired> {
+        build_net(r, h, None)
+    }
+
+    fn build_net(r: &Repo, h: &HostContext, net: Option<&NetPlan>) -> Result<Desired> {
         let text = fs::read_to_string(r.root.join("agent.yaml")).unwrap();
         let (_, spec, _) = agentd_spec::resolve(&text, None).unwrap();
-        build("agentd-app-1234", &r.root.join("agent.yaml"), &spec, h)
+        build("agentd-app-1234", &r.root.join("agent.yaml"), &spec, h, net)
     }
 
     fn targets(d: &Desired) -> Vec<(String, bool)> {
@@ -513,14 +563,41 @@ mod tests {
     }
 
     #[test]
-    fn network_and_secret_warnings_fail_closed() {
+    fn nothing_allowed_means_no_network_at_all() {
+        let r = repo("version: 1\n");
+        let d = build_yaml(&r, &host(&r)).unwrap();
+        assert_eq!(d.sandbox.network, NetworkSpec::None);
+    }
+
+    #[test]
+    fn egress_or_secrets_need_the_proxy_and_get_only_placeholders() {
         let r = repo(
             "version: 1\nnetwork: { egress: { allow: [a.com] } }\nsecrets: { K: { from: 'env://K', hosts: [a.com] } }\n",
         );
-        let d = build_yaml(&r, &host(&r)).unwrap();
-        assert_eq!(d.sandbox.network, NetworkSpec::None);
-        assert!(!d.sandbox.env.contains_key("K"));
-        assert!(d.warnings.iter().any(|w| w.contains("no network")));
-        assert!(d.warnings.iter().any(|w| w.contains("secret broker")));
+        assert!(
+            build_yaml(&r, &host(&r)).is_err(),
+            "no plan → refuse, never an open network"
+        );
+        let plan = NetPlan {
+            proxy: ProxySpec {
+                image: "agentd-proxy:test".into(),
+                scratch_dir: "/state/net".into(),
+            },
+            placeholders: BTreeMap::from([("K".into(), "agp_placeholder_abc".into())]),
+            trust: Some(("/state/ca-bundle.pem".into(), "/state/ca.pem".into())),
+        };
+        let d = build_net(&r, &host(&r), Some(&plan)).unwrap();
+        assert!(matches!(d.sandbox.network, NetworkSpec::Proxied(_)));
+        assert_eq!(d.sandbox.env["K"], "agp_placeholder_abc");
+        assert_eq!(d.sandbox.env["NODE_EXTRA_CA_CERTS"], CA_TARGET);
+        let t = targets(&d);
+        assert!(t.contains(&(BUNDLE_TARGET.to_string(), true)), "{t:?}");
+        assert!(t.contains(&(CA_TARGET.to_string(), true)), "{t:?}");
+        // A different placeholder (or a new secret) recreates; an allow-list edit does not.
+        let mut p2 = plan.clone();
+        p2.placeholders
+            .insert("K".into(), "agp_placeholder_other".into());
+        let d2 = build_net(&r, &host(&r), Some(&p2)).unwrap();
+        assert_ne!(create_digest(&d.sandbox), create_digest(&d2.sandbox));
     }
 }

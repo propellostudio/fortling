@@ -29,6 +29,9 @@ pub use ports::{ListeningPort, parse_proc_net_tcp};
 pub const LABEL_SESSION: &str = "dev.agentd.session";
 /// Label holding the digest of the spec the sandbox was created from.
 pub const LABEL_SPEC_DIGEST: &str = "dev.agentd.spec-digest";
+/// Label on helper resources (proxy, networks) naming the sandbox they serve.
+/// Helpers never carry [`LABEL_SESSION`], so `list` does not return them.
+pub const LABEL_OWNER: &str = "dev.agentd.owner";
 
 pub type Result<T, E = DriverError> = std::result::Result<T, E>;
 
@@ -94,13 +97,41 @@ pub struct Tmpfs {
     pub size_bytes: u64,
 }
 
-/// Network attachment. M1 only has `None`; the egress proxy (M2) adds a mode where
-/// the sandbox's only route is the per-sandbox proxy.
+/// Network attachment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase")]
 pub enum NetworkSpec {
     /// No network interfaces beyond loopback.
     None,
+    /// The sandbox's only route out is an egress proxy (`agentd-proxy`) that the
+    /// driver runs beside it. The driver must guarantee:
+    /// - the sandbox can reach nothing but the proxy (no other route, no host);
+    /// - the sandbox's DNS resolver is the proxy;
+    /// - the proxy, and only the proxy, can reach the internet;
+    /// - the proxy's stdin/stdout are available through `proxy_channel`.
+    Proxied(ProxySpec),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxySpec {
+    /// Runtime artefact that runs `agentd-proxy` (for Docker, a local image).
+    pub image: String,
+    /// Host directory the driver may write per-sandbox files to (e.g. resolv.conf).
+    pub scratch_dir: PathBuf,
+}
+
+/// The egress proxy of a running sandbox, as the runtime reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyInfo {
+    /// The proxy's address on the sandbox's network: where it must listen.
+    pub address: Option<std::net::IpAddr>,
+    pub running: bool,
+}
+
+/// Control stream to a sandbox's egress proxy: JSON lines both ways.
+pub struct ProxyChannel {
+    pub stdin: Pin<Box<dyn AsyncWrite + Send>>,
+    pub output: OutputStream,
 }
 
 /// Everything needed to create a sandbox. Runtime-neutral.
@@ -147,6 +178,9 @@ pub struct SandboxInfo {
     pub resources: Resources,
     pub labels: BTreeMap<String, String>,
     pub started_at: Option<SystemTime>,
+    /// Present for `NetworkSpec::Proxied` sandboxes.
+    #[serde(default)]
+    pub proxy: Option<ProxyInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,12 +242,6 @@ pub struct ForwardedPort {
     pub host_addr: std::net::SocketAddr,
 }
 
-/// Opaque handle to an egress proxy the sandbox should route through (M2).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProxyAttachment {
-    pub name: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotRef(pub String);
 
@@ -226,8 +254,9 @@ pub trait SandboxDriver: Send + Sync {
     /// What this driver can do on this host. May probe the runtime.
     async fn capabilities(&self) -> Result<Capabilities>;
 
-    /// Create (but do not start) a sandbox.
+    /// Create (but do not start) a sandbox, and its proxy if it has one.
     async fn create(&self, spec: &SandboxSpec) -> Result<SandboxInfo>;
+    /// Start the sandbox (and its proxy first). Idempotent.
     async fn start(&self, name: &str) -> Result<()>;
     async fn stop(&self, name: &str) -> Result<()>;
     /// Remove the sandbox and everything it owns. Idempotent.
@@ -249,8 +278,9 @@ pub trait SandboxDriver: Send + Sync {
         Err(self.unsupported("port_forward"))
     }
 
-    async fn attach_network(&self, _name: &str, _proxy: &ProxyAttachment) -> Result<()> {
-        Err(self.unsupported("attach_network"))
+    /// Attach to the egress proxy's control stream (`NetworkSpec::Proxied`).
+    async fn proxy_channel(&self, _name: &str) -> Result<ProxyChannel> {
+        Err(self.unsupported("proxy_channel"))
     }
 
     async fn snapshot(&self, _name: &str) -> Result<SnapshotRef> {

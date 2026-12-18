@@ -4,16 +4,36 @@
 //! - runs as a non-root `uid:gid`, with all capabilities dropped and
 //!   `no-new-privileges`;
 //! - has a PID limit, a CPU limit, and a memory limit with no extra swap;
-//! - `network_mode: none` until the egress proxy (M2) provides its only route out;
+//! - no network (`NetworkSpec::None`), or (`NetworkSpec::Proxied`) only a
+//!   per-sandbox internal network whose single other member is the egress proxy;
 //! - has only the bind mounts the daemon passes in, plus tmpfs scratch space;
 //! - runs `sleep infinity` under Docker's init: agent processes are started with
 //!   `exec`, never as the container's main process.
+//!
+//! ## Proxied networking
+//!
+//! ```text
+//!  sandbox ──(<name>-net: internal, no host address)── <name>-proxy ──(agentd-egress)── internet
+//! ```
+//!
+//! - `<name>-net` is an `internal` bridge (no route out) with no IPv4 address on
+//!   the host side, so the sandbox cannot reach the host through it either.
+//! - The proxy container sits on `<name>-net` and on `agentd-egress`, a normal
+//!   bridge with inter-container traffic disabled (proxies cannot reach each other).
+//! - The sandbox's `/etc/resolv.conf` is a read-only file naming the proxy, and
+//!   Docker's own resolver (127.0.0.11) is told to forward to the proxy too, so no
+//!   DNS path reaches the host's resolvers.
+//! - The proxy image is never pulled: it must exist locally (built from this
+//!   repository), so a registry name cannot be squatted.
+//! - The daemon controls the proxy over its attached stdin/stdout.
 //!
 //! Isolation tier `gvisor` uses the `runsc` runtime when the engine has it
 //! registered; otherwise `create` fails with `IsolationUnavailable` (the daemon
 //! decides whether to degrade).
 
 use std::collections::HashMap;
+use std::net::IpAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,18 +42,32 @@ use async_trait::async_trait;
 use bollard::Docker;
 use bollard::exec::{StartExecOptions, StartExecResults};
 use bollard::models::{
-    ContainerCreateBody, ContainerUpdateBody, ExecConfig, HostConfig, Mount as DMount,
-    MountTmpfsOptions, MountType,
+    ContainerCreateBody, ContainerUpdateBody, EndpointSettings, ExecConfig, HostConfig,
+    Mount as DMount, MountTmpfsOptions, MountType, NetworkConnectRequest, NetworkCreateRequest,
 };
 use bollard::query_parameters::{
-    CreateContainerOptions, CreateImageOptions, InspectContainerOptions, ListContainersOptions,
-    RemoveContainerOptions, ResizeExecOptions, StopContainerOptions,
+    AttachContainerOptions, CreateContainerOptions, CreateImageOptions, InspectContainerOptions,
+    ListContainersOptions, RemoveContainerOptions, ResizeExecOptions, StopContainerOptions,
 };
 use futures_util::{StreamExt, TryStreamExt};
 
 pub const NAME: &str = "docker";
 const GVISOR_RUNTIME: &str = "runsc";
 const STOP_TIMEOUT_SECS: i32 = 5;
+/// Shared network the proxies reach the internet through.
+pub const EGRESS_NETWORK: &str = "agentd-egress";
+/// The proxy runs as this unprivileged user (distroless "nonroot").
+const PROXY_USER: &str = "65532:65532";
+const RESOLV_CONF: &str = "/etc/resolv.conf";
+const LABEL_ROLE: &str = "dev.agentd.role";
+
+pub fn proxy_name(sandbox: &str) -> String {
+    format!("{sandbox}-proxy")
+}
+
+pub fn network_name(sandbox: &str) -> String {
+    format!("{sandbox}-net")
+}
 
 pub struct DockerDriver {
     docker: Docker,
@@ -119,7 +153,7 @@ fn is_not_found(e: &bollard::errors::Error) -> bool {
 
 /// Build the container definition. Pure, so the hardening is unit-testable
 /// without an engine.
-pub fn container_body(spec: &SandboxSpec) -> Result<ContainerCreateBody> {
+pub fn container_body(spec: &SandboxSpec, proxy_ip: Option<IpAddr>) -> Result<ContainerCreateBody> {
     if spec.user.is_empty()
         || spec.user == "root"
         || spec.user == "0"
@@ -152,8 +186,25 @@ pub fn container_body(spec: &SandboxSpec) -> Result<ContainerCreateBody> {
         ..Default::default()
     }));
 
-    let network_mode = match spec.network {
-        NetworkSpec::None => "none",
+    let (network_mode, dns) = match &spec.network {
+        NetworkSpec::None => ("none".to_string(), None),
+        NetworkSpec::Proxied(p) => {
+            let ip = proxy_ip.ok_or_else(|| {
+                DriverError::InvalidSpec("proxied sandbox needs the proxy's address".into())
+            })?;
+            mounts.push(DMount {
+                target: Some(RESOLV_CONF.into()),
+                source: Some(
+                    resolv_conf_path(&p.scratch_dir)
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                typ: Some(MountType::BIND),
+                read_only: Some(true),
+                ..Default::default()
+            });
+            (network_name(&spec.name), Some(vec![ip.to_string()]))
+        }
     };
     let memory = i64::try_from(spec.resources.memory_bytes)
         .map_err(|_| DriverError::InvalidSpec("memory limit too large".into()))?;
@@ -166,7 +217,8 @@ pub fn container_body(spec: &SandboxSpec) -> Result<ContainerCreateBody> {
         pids_limit: Some(spec.resources.pids as i64),
         cap_drop: Some(vec!["ALL".into()]),
         security_opt: Some(vec!["no-new-privileges:true".into()]),
-        network_mode: Some(network_mode.into()),
+        network_mode: Some(network_mode),
+        dns,
         init: Some(true),
         privileged: Some(false),
         ipc_mode: Some("private".into()),
@@ -190,6 +242,306 @@ pub fn container_body(spec: &SandboxSpec) -> Result<ContainerCreateBody> {
         host_config: Some(host_config),
         ..Default::default()
     })
+}
+
+fn resolv_conf_path(scratch: &Path) -> std::path::PathBuf {
+    scratch.join("resolv.conf")
+}
+
+fn resolv_conf(ip: Option<IpAddr>) -> String {
+    // Without an address (proxy not up yet) name nothing reachable: fail closed.
+    let ns = ip
+        .map(|i| i.to_string())
+        .unwrap_or_else(|| "127.0.0.1".into());
+    format!(
+        "# Written by agentd: the egress proxy is the only resolver.\nnameserver {ns}\noptions timeout:2 attempts:2\n"
+    )
+}
+
+/// Rewrite in place (not rename): the file is bind-mounted, and a bind mount of a
+/// file follows the inode.
+fn write_resolv_conf(path: &Path, ip: Option<IpAddr>) -> Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| DriverError::Runtime(format!("{}: {e}", dir.display())))?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|e| DriverError::Runtime(format!("{}: {e}", path.display())))?;
+    f.write_all(resolv_conf(ip).as_bytes())
+        .map_err(|e| DriverError::Runtime(format!("{}: {e}", path.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Readable by the sandbox user (it holds no secret).
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+    }
+    Ok(())
+}
+
+/// The proxy sidecar. Pure, so its hardening is unit-testable.
+pub fn proxy_body(sandbox: &SandboxSpec, proxy: &ProxySpec) -> ContainerCreateBody {
+    let host_config = HostConfig {
+        network_mode: Some(EGRESS_NETWORK.into()),
+        cap_drop: Some(vec!["ALL".into()]),
+        security_opt: Some(vec!["no-new-privileges:true".into()]),
+        readonly_rootfs: Some(true),
+        privileged: Some(false),
+        ipc_mode: Some("private".into()),
+        init: Some(true),
+        pids_limit: Some(256),
+        memory: Some(256 << 20),
+        memory_swap: Some(256 << 20),
+        nano_cpus: Some(1_000_000_000),
+        // Bind 53/80/443 without CAP_NET_BIND_SERVICE (a namespaced sysctl).
+        sysctls: Some(HashMap::from([(
+            "net.ipv4.ip_unprivileged_port_start".to_string(),
+            "0".to_string(),
+        )])),
+        ..Default::default()
+    };
+    ContainerCreateBody {
+        image: Some(proxy.image.clone()),
+        user: Some(PROXY_USER.into()),
+        hostname: Some("agentd-proxy".into()),
+        labels: Some(HashMap::from([
+            (LABEL_OWNER.to_string(), sandbox.name.clone()),
+            (LABEL_ROLE.to_string(), "proxy".to_string()),
+        ])),
+        attach_stdin: Some(true),
+        attach_stdout: Some(true),
+        attach_stderr: Some(true),
+        open_stdin: Some(true),
+        stdin_once: Some(false),
+        tty: Some(false),
+        stop_timeout: Some(STOP_TIMEOUT_SECS as i64),
+        host_config: Some(host_config),
+        ..Default::default()
+    }
+}
+
+fn owner_labels(sandbox: &str, role: &str) -> HashMap<String, String> {
+    HashMap::from([
+        (LABEL_OWNER.to_string(), sandbox.to_string()),
+        (LABEL_ROLE.to_string(), role.to_string()),
+    ])
+}
+
+impl DockerDriver {
+    async fn container_exists(&self, name: &str) -> Result<bool> {
+        match self
+            .docker
+            .inspect_container(name, None::<InspectContainerOptions>)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(e) if is_not_found(&e) => Ok(false),
+            Err(e) => Err(map_err(e)),
+        }
+    }
+
+    async fn ensure_egress_network(&self) -> Result<()> {
+        if self
+            .docker
+            .inspect_network(EGRESS_NETWORK, None)
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let req = NetworkCreateRequest {
+            name: EGRESS_NETWORK.into(),
+            driver: Some("bridge".into()),
+            internal: Some(false),
+            enable_ipv6: Some(false),
+            options: Some(HashMap::from([(
+                "com.docker.network.bridge.enable_icc".to_string(),
+                "false".to_string(),
+            )])),
+            labels: Some(HashMap::from([(
+                LABEL_ROLE.to_string(),
+                "egress".to_string(),
+            )])),
+            ..Default::default()
+        };
+        match self.docker.create_network(req).await {
+            Ok(_) => Ok(()),
+            // Created concurrently.
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 409, ..
+            }) => Ok(()),
+            Err(e) => Err(map_err(e)),
+        }
+    }
+
+    async fn create_internal_network(&self, sandbox: &str) -> Result<()> {
+        let req = NetworkCreateRequest {
+            name: network_name(sandbox),
+            driver: Some("bridge".into()),
+            internal: Some(true),
+            enable_ipv6: Some(false),
+            options: Some(HashMap::from([(
+                // No address on the host side: the sandbox cannot reach the host.
+                "com.docker.network.bridge.inhibit_ipv4".to_string(),
+                "true".to_string(),
+            )])),
+            labels: Some(owner_labels(sandbox, "network")),
+            ..Default::default()
+        };
+        self.docker
+            .create_network(req)
+            .await
+            .map(|_| ())
+            .map_err(|e| {
+                DriverError::Runtime(format!(
+                    "creating network {}: {}",
+                    network_name(sandbox),
+                    map_err(e)
+                ))
+            })
+    }
+
+    /// The proxy's address on the sandbox network, if it is running.
+    async fn proxy_info(&self, sandbox: &str) -> Result<Option<ProxyInfo>> {
+        let c = match self
+            .docker
+            .inspect_container(&proxy_name(sandbox), None::<InspectContainerOptions>)
+            .await
+        {
+            Ok(c) => c,
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(map_err(e)),
+        };
+        let running = c.state.and_then(|s| s.running).unwrap_or(false);
+        let address = c
+            .network_settings
+            .and_then(|n| n.networks)
+            .and_then(|mut n| n.remove(&network_name(sandbox)))
+            .and_then(|e| e.ip_address)
+            .filter(|ip| !ip.is_empty())
+            .and_then(|ip| ip.parse().ok())
+            .filter(|_| running);
+        Ok(Some(ProxyInfo { address, running }))
+    }
+
+    async fn start_container(&self, name: &str) -> Result<()> {
+        match self.docker.start_container(name, None).await {
+            Ok(_) => Ok(()),
+            // 304: already running.
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 304, ..
+            }) => Ok(()),
+            Err(e) => Err(map_err(e)),
+        }
+    }
+
+    async fn stop_container(&self, name: &str) -> Result<()> {
+        let opts = StopContainerOptions {
+            t: Some(STOP_TIMEOUT_SECS),
+            ..Default::default()
+        };
+        match self.docker.stop_container(name, Some(opts)).await {
+            Ok(_) => Ok(()),
+            Err(e) if is_not_found(&e) => Ok(()),
+            // 304: already stopped.
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 304, ..
+            }) => Ok(()),
+            Err(e) => Err(map_err(e)),
+        }
+    }
+
+    async fn remove_container(&self, name: &str) -> Result<()> {
+        let opts = RemoveContainerOptions {
+            force: true,
+            v: true,
+            ..Default::default()
+        };
+        match self.docker.remove_container(name, Some(opts)).await {
+            Err(e) if !is_not_found(&e) => Err(map_err(e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Start the proxy and point the sandbox's resolv.conf at its address.
+    async fn start_proxy(&self, sandbox: &str, resolv: Option<&Path>) -> Result<IpAddr> {
+        self.start_container(&proxy_name(sandbox)).await?;
+        let ip = self
+            .proxy_info(sandbox)
+            .await?
+            .and_then(|p| p.address)
+            .ok_or_else(|| {
+                DriverError::Runtime(format!(
+                    "the proxy of '{sandbox}' has no address on {}",
+                    network_name(sandbox)
+                ))
+            })?;
+        if let Some(path) = resolv {
+            write_resolv_conf(path, Some(ip))?;
+        }
+        Ok(ip)
+    }
+
+    /// Where the sandbox's resolv.conf lives on the host, from its mounts.
+    async fn resolv_conf_of(&self, sandbox: &str) -> Result<Option<std::path::PathBuf>> {
+        let c = self
+            .docker
+            .inspect_container(sandbox, None::<InspectContainerOptions>)
+            .await
+            .map_err(map_err)?;
+        Ok(c.mounts.unwrap_or_default().into_iter().find_map(|m| {
+            (m.destination.as_deref() == Some(RESOLV_CONF))
+                .then_some(m.source)
+                .flatten()
+                .map(Into::into)
+        }))
+    }
+
+    async fn create_proxied(&self, spec: &SandboxSpec, p: &ProxySpec) -> Result<IpAddr> {
+        // Never pull the proxy: a registry name could be squatted.
+        if self
+            .docker
+            .inspect_image(
+                &p.image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
+            .await
+            .is_err()
+        {
+            return Err(DriverError::Unavailable(format!(
+                "egress proxy image '{}' is not present in the Docker engine; build it with scripts/build-proxy-image.sh",
+                p.image
+            )));
+        }
+        let resolv = resolv_conf_path(&p.scratch_dir);
+        write_resolv_conf(&resolv, None)?;
+        self.ensure_egress_network().await?;
+        self.create_internal_network(&spec.name).await?;
+        let opts = CreateContainerOptions {
+            name: Some(proxy_name(&spec.name)),
+            ..Default::default()
+        };
+        self.docker
+            .create_container(Some(opts), proxy_body(spec, p))
+            .await
+            .map_err(map_err)?;
+        self.docker
+            .connect_network(
+                &network_name(&spec.name),
+                NetworkConnectRequest {
+                    container: proxy_name(&spec.name),
+                    endpoint_config: Some(EndpointSettings::default()),
+                },
+            )
+            .await
+            .map_err(map_err)?;
+        // Started now so its address is known before the sandbox is created.
+        self.start_proxy(&spec.name, Some(&resolv)).await
+    }
 }
 
 #[async_trait]
@@ -219,7 +571,8 @@ impl SandboxDriver for DockerDriver {
     }
 
     async fn create(&self, spec: &SandboxSpec) -> Result<SandboxInfo> {
-        let body = container_body(spec)?;
+        // Validate before touching the engine.
+        container_body(spec, Some(IpAddr::from([0, 0, 0, 0])))?;
         if spec.isolation == Isolation::Gvisor && !self.has_gvisor().await? {
             return Err(DriverError::IsolationUnavailable {
                 tier: Isolation::Gvisor,
@@ -227,49 +580,47 @@ impl SandboxDriver for DockerDriver {
             });
         }
         self.ensure_image(&spec.image).await?;
+        let proxy_ip = match &spec.network {
+            NetworkSpec::None => None,
+            NetworkSpec::Proxied(p) => match self.create_proxied(spec, p).await {
+                Ok(ip) => Some(ip),
+                Err(e) => {
+                    let _ = self.destroy(&spec.name).await;
+                    return Err(e);
+                }
+            },
+        };
+        let body = container_body(spec, proxy_ip)?;
         let opts = CreateContainerOptions {
             name: Some(spec.name.clone()),
             ..Default::default()
         };
-        self.docker
-            .create_container(Some(opts), body)
-            .await
-            .map_err(map_err)?;
+        if let Err(e) = self.docker.create_container(Some(opts), body).await {
+            let _ = self.destroy(&spec.name).await;
+            return Err(map_err(e));
+        }
         self.inspect(&spec.name).await?.ok_or_else(|| {
             DriverError::Runtime(format!("created '{}' but cannot inspect it", spec.name))
         })
     }
 
     async fn start(&self, name: &str) -> Result<()> {
-        self.docker
-            .start_container(name, None)
-            .await
-            .map(|_| ())
-            .map_err(map_err)
+        if self.container_exists(&proxy_name(name)).await? {
+            let resolv = self.resolv_conf_of(name).await?;
+            self.start_proxy(name, resolv.as_deref()).await?;
+        }
+        self.start_container(name).await
     }
 
     async fn stop(&self, name: &str) -> Result<()> {
-        let opts = StopContainerOptions {
-            t: Some(STOP_TIMEOUT_SECS),
-            ..Default::default()
-        };
-        match self.docker.stop_container(name, Some(opts)).await {
-            Ok(_) => Ok(()),
-            // 304: already stopped.
-            Err(bollard::errors::Error::DockerResponseServerError {
-                status_code: 304, ..
-            }) => Ok(()),
-            Err(e) => Err(map_err(e)),
-        }
+        self.stop_container(name).await?;
+        self.stop_container(&proxy_name(name)).await
     }
 
     async fn destroy(&self, name: &str) -> Result<()> {
-        let opts = RemoveContainerOptions {
-            force: true,
-            v: true,
-            ..Default::default()
-        };
-        match self.docker.remove_container(name, Some(opts)).await {
+        self.remove_container(name).await?;
+        self.remove_container(&proxy_name(name)).await?;
+        match self.docker.remove_network(&network_name(name)).await {
             Err(e) if !is_not_found(&e) => Err(map_err(e)),
             _ => Ok(()),
         }
@@ -297,13 +648,15 @@ impl SandboxDriver for DockerDriver {
                 _ => SandboxState::Other,
             }
         };
+        let cname = c
+            .name
+            .unwrap_or_default()
+            .trim_start_matches('/')
+            .to_string();
+        let proxy = self.proxy_info(&cname).await?;
         Ok(Some(SandboxInfo {
             id: c.id.unwrap_or_default(),
-            name: c
-                .name
-                .unwrap_or_default()
-                .trim_start_matches('/')
-                .to_string(),
+            name: cname,
             state,
             image: cfg.image.unwrap_or_default(),
             isolation: if hc.runtime.as_deref() == Some(GVISOR_RUNTIME) {
@@ -322,6 +675,7 @@ impl SandboxDriver for DockerDriver {
             } else {
                 None
             },
+            proxy,
         }))
     }
 
@@ -419,6 +773,42 @@ impl SandboxDriver for DockerDriver {
                 docker: self.docker.clone(),
                 id: created.id,
             }),
+        })
+    }
+
+    async fn proxy_channel(&self, name: &str) -> Result<ProxyChannel> {
+        let opts = AttachContainerOptions {
+            stdin: true,
+            stdout: true,
+            stderr: true,
+            stream: true,
+            logs: false,
+            ..Default::default()
+        };
+        let r = self
+            .docker
+            .attach_container(&proxy_name(name), Some(opts))
+            .await
+            .map_err(map_err)?;
+        let output = r
+            .output
+            .filter_map(|r| async move {
+                match r {
+                    Ok(bollard::container::LogOutput::StdOut { message })
+                    | Ok(bollard::container::LogOutput::Console { message }) => {
+                        Some(Ok(ExecOutput::Stdout(message)))
+                    }
+                    Ok(bollard::container::LogOutput::StdErr { message }) => {
+                        Some(Ok(ExecOutput::Stderr(message)))
+                    }
+                    Ok(_) => None,
+                    Err(e) => Some(Err(map_err(e))),
+                }
+            })
+            .boxed();
+        Ok(ProxyChannel {
+            stdin: r.input,
+            output,
         })
     }
 
@@ -538,7 +928,7 @@ mod tests {
 
     #[test]
     fn container_is_hardened() {
-        let b = container_body(&spec()).unwrap();
+        let b = container_body(&spec(), None).unwrap();
         let hc = b.host_config.unwrap();
         assert_eq!(hc.cap_drop, Some(vec!["ALL".into()]));
         assert_eq!(hc.security_opt, Some(vec!["no-new-privileges:true".into()]));
@@ -564,7 +954,7 @@ mod tests {
         let mut s = spec();
         s.isolation = Isolation::Gvisor;
         assert_eq!(
-            container_body(&s)
+            container_body(&s, None)
                 .unwrap()
                 .host_config
                 .unwrap()
@@ -579,8 +969,64 @@ mod tests {
         for u in ["", "root", "0", "0:0"] {
             let mut s = spec();
             s.user = u.into();
-            assert!(container_body(&s).is_err(), "{u:?}");
+            assert!(container_body(&s, None).is_err(), "{u:?}");
         }
+    }
+
+    #[test]
+    fn proxied_sandbox_only_sees_its_network_and_the_proxy_resolver() {
+        let mut s = spec();
+        let p = ProxySpec {
+            image: "agentd-proxy:0.1.0".into(),
+            scratch_dir: "/state/x".into(),
+        };
+        s.network = NetworkSpec::Proxied(p.clone());
+        assert!(container_body(&s, None).is_err(), "needs the proxy address");
+        let b = container_body(&s, Some("10.9.0.2".parse().unwrap())).unwrap();
+        let hc = b.host_config.unwrap();
+        assert_eq!(hc.network_mode.as_deref(), Some("agentd-x-net"));
+        assert_eq!(hc.dns, Some(vec!["10.9.0.2".to_string()]));
+        let rc = hc
+            .mounts
+            .unwrap()
+            .into_iter()
+            .find(|m| m.target.as_deref() == Some("/etc/resolv.conf"))
+            .unwrap();
+        assert_eq!(rc.read_only, Some(true));
+        assert_eq!(rc.source.as_deref(), Some("/state/x/resolv.conf"));
+        assert!(hc.port_bindings.is_none());
+
+        let pb = proxy_body(&s, &p);
+        let ph = pb.host_config.unwrap();
+        assert_eq!(pb.user.as_deref(), Some("65532:65532"));
+        assert_eq!(ph.cap_drop, Some(vec!["ALL".into()]));
+        assert_eq!(ph.security_opt, Some(vec!["no-new-privileges:true".into()]));
+        assert_eq!(ph.readonly_rootfs, Some(true));
+        assert_eq!(ph.network_mode.as_deref(), Some(EGRESS_NETWORK));
+        assert!(
+            ph.mounts.is_none() && ph.binds.is_none(),
+            "the proxy mounts nothing"
+        );
+        assert!(
+            ph.port_bindings.is_none() && ph.publish_all_ports.is_none(),
+            "control is over stdio, no ports"
+        );
+        assert!(
+            pb.env.is_none(),
+            "no configuration (let alone secrets) in the container definition"
+        );
+        let labels = pb.labels.unwrap();
+        assert!(
+            !labels.contains_key(LABEL_SESSION),
+            "list() must not return the proxy"
+        );
+        assert_eq!(labels[LABEL_OWNER], "agentd-x");
+    }
+
+    #[test]
+    fn resolv_conf_fails_closed() {
+        assert!(resolv_conf(None).contains("nameserver 127.0.0.1"));
+        assert!(resolv_conf(Some("10.9.0.2".parse().unwrap())).contains("nameserver 10.9.0.2\n"));
     }
 
     #[test]

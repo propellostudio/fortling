@@ -17,7 +17,7 @@ SSH=(ssh -i "$KEY" -o IdentitiesOnly=yes -o UserKnownHostsFile="$KNOWN"
      -o StrictHostKeyChecking=yes -o ForwardAgent=no -o BatchMode=yes "$TEST_VM")
 
 if [[ $# -eq 0 ]]; then
-  set -- -p agentd --test lifecycle -- --nocapture --test-threads=1
+  set -- -p agentd --test lifecycle --test security -- --nocapture --test-threads=1
 fi
 
 echo "==> syncing working tree to $TEST_VM:~/agentd" >&2
@@ -26,7 +26,12 @@ tar -C "$ROOT" -czf - \
   --exclude=./app/node_modules --exclude=./app/target-mac --exclude=./app/dist \
   . | "${SSH[@]}" 'rm -rf ~/agentd.new && mkdir ~/agentd.new && tar -xzf - -C ~/agentd.new && rm -rf ~/agentd && mv ~/agentd.new ~/agentd'
 
+echo "==> building the egress proxy image (on the VM)" >&2
+"${SSH[@]}" "cd ~/agentd && scripts/build-proxy-image.sh -q"
+
 echo "==> cargo test $* (on the VM)" >&2
+# The build cache lives outside the synced tree so it survives re-syncs.
 "${SSH[@]}" "cd ~/agentd && source ~/.cargo/env && \
+  CARGO_TARGET_DIR=~/agentd-target \
   AGENTD_REQUIRE_DOCKER=1 AGENTD_REQUIRE_GVISOR=${AGENTD_REQUIRE_GVISOR:-1} \
   CARGO_TERM_COLOR=never cargo test $(printf '%q ' "$@")"

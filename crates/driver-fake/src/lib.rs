@@ -9,10 +9,15 @@
 //! - `cat /proc/net/tcp /proc/net/tcp6`: listeners set with [`FakeDriver::set_listening`]
 //! - `cat` (no args): echoes stdin
 //! - `echo ...`, `true`, `false`
+//! - `env`: the sandbox's environment
 //!
 //! Anything else exits 127.
+//!
+//! `NetworkSpec::Proxied` sandboxes get a fake proxy: `proxy_channel` answers
+//! `hello` and acknowledges every `config` (recorded for assertions), and tests can
+//! make it emit events with [`FakeDriver::proxy_emit`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -21,7 +26,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
@@ -51,7 +57,20 @@ pub struct FakeDriver {
     name: String,
     state: Mutex<State>,
     isolation: Vec<Isolation>,
+    proxy: Arc<Mutex<ProxyState>>,
 }
+
+#[derive(Default)]
+struct ProxyState {
+    /// Every config line received, per sandbox, parsed as JSON.
+    configs: HashMap<String, Vec<serde_json::Value>>,
+    /// Writer to the currently attached channel, per sandbox.
+    out: HashMap<String, mpsc::UnboundedSender<String>>,
+    channels_opened: HashMap<String, usize>,
+}
+
+/// Where the fake proxy "listens" on the sandbox network.
+pub const FAKE_PROXY_ADDR: &str = "10.89.0.2";
 
 impl Default for FakeDriver {
     fn default() -> Self {
@@ -66,6 +85,7 @@ impl FakeDriver {
             name: name.into(),
             state: Mutex::default(),
             isolation: vec![Isolation::Container],
+            proxy: Arc::default(),
         }
     }
 
@@ -104,6 +124,48 @@ impl FakeDriver {
         if let Some(s) = self.state.lock().unwrap().sandboxes.get_mut(name) {
             s.info.started_at = Some(t);
         }
+    }
+
+    /// Configs the sandbox's proxy has received, oldest first.
+    pub fn proxy_configs(&self, name: &str) -> Vec<serde_json::Value> {
+        self.proxy
+            .lock()
+            .unwrap()
+            .configs
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// How many times the daemon attached to the sandbox's proxy.
+    pub fn proxy_channels_opened(&self, name: &str) -> usize {
+        self.proxy
+            .lock()
+            .unwrap()
+            .channels_opened
+            .get(name)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Make the proxy write a line (e.g. an event) to the attached daemon.
+    pub fn proxy_emit(&self, name: &str, line: &str) -> bool {
+        self.proxy
+            .lock()
+            .unwrap()
+            .out
+            .get(name)
+            .is_some_and(|tx| tx.send(line.to_string()).is_ok())
+    }
+
+    /// Simulate the proxy dying: it stops, and its channel closes.
+    pub fn kill_proxy(&self, name: &str) {
+        if let Some(s) = self.state.lock().unwrap().sandboxes.get_mut(name)
+            && let Some(p) = s.info.proxy.as_mut()
+        {
+            p.running = false;
+        }
+        self.proxy.lock().unwrap().out.remove(name);
     }
 
     /// Simulate the runtime losing a sandbox behind our back.
@@ -172,6 +234,13 @@ impl SandboxDriver for FakeDriver {
             resources: spec.resources,
             labels: spec.labels.clone(),
             started_at: None,
+            proxy: match spec.network {
+                NetworkSpec::None => None,
+                NetworkSpec::Proxied(_) => Some(ProxyInfo {
+                    address: None,
+                    running: false,
+                }),
+            },
         };
         st.sandboxes.insert(
             spec.name.clone(),
@@ -188,18 +257,34 @@ impl SandboxDriver for FakeDriver {
         self.record(Call::Start(name.into()));
         self.with(name, |s| {
             s.info.state = SandboxState::Running;
-            s.info.started_at = Some(SystemTime::now());
+            if s.info.started_at.is_none() {
+                s.info.started_at = Some(SystemTime::now());
+            }
+            if let Some(p) = s.info.proxy.as_mut() {
+                p.running = true;
+                p.address = Some(FAKE_PROXY_ADDR.parse().unwrap());
+            }
         })
     }
 
     async fn stop(&self, name: &str) -> Result<()> {
         self.record(Call::Stop(name.into()));
-        self.with(name, |s| s.info.state = SandboxState::Stopped)
+        self.proxy.lock().unwrap().out.remove(name);
+        self.with(name, |s| {
+            s.info.state = SandboxState::Stopped;
+            s.info.started_at = None;
+            if let Some(p) = s.info.proxy.as_mut() {
+                p.running = false;
+            }
+        })
     }
 
     async fn destroy(&self, name: &str) -> Result<()> {
         self.record(Call::Destroy(name.into()));
         self.state.lock().unwrap().sandboxes.remove(name);
+        let mut p = self.proxy.lock().unwrap();
+        p.out.remove(name);
+        p.configs.remove(name);
         Ok(())
     }
 
@@ -266,6 +351,81 @@ impl SandboxDriver for FakeDriver {
 
     async fn list_listening_ports(&self, name: &str) -> Result<Vec<ListeningPort>> {
         self.with(name, |s| s.listening.clone())
+    }
+
+    async fn proxy_channel(&self, name: &str) -> Result<ProxyChannel> {
+        let running = self.with(name, |s| s.info.proxy.as_ref().map(|p| p.running))?;
+        match running {
+            None => return Err(DriverError::InvalidSpec(format!("'{name}' has no proxy"))),
+            Some(false) => {
+                return Err(DriverError::Runtime(format!(
+                    "the proxy of '{name}' is not running"
+                )));
+            }
+            Some(true) => {}
+        }
+        let (daemon_end, proxy_end) = tokio::io::duplex(64 * 1024);
+        let (daemon_r, daemon_w) = tokio::io::split(daemon_end);
+        let (proxy_r, mut proxy_w) = tokio::io::split(proxy_end);
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        {
+            let mut p = self.proxy.lock().unwrap();
+            p.out.insert(name.to_string(), tx.clone());
+            *p.channels_opened.entry(name.to_string()).or_default() += 1;
+        }
+        tokio::spawn(async move {
+            while let Some(mut line) = rx.recv().await {
+                line.push('\n');
+                if proxy_w.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let state = self.proxy.clone();
+        let sandbox = name.to_string();
+        tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(proxy_r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                let reply = match v["type"].as_str() {
+                    Some("hello") => {
+                        r#"{"type":"hello","protocol":1,"version":"fake"}"#.to_string()
+                    }
+                    Some("config") => {
+                        let g = v["generation"].as_u64().unwrap_or(0);
+                        state
+                            .lock()
+                            .unwrap()
+                            .configs
+                            .entry(sandbox.clone())
+                            .or_default()
+                            .push(v);
+                        format!(r#"{{"type":"ready","generation":{g}}}"#)
+                    }
+                    _ => continue,
+                };
+                if tx.send(reply).is_err() {
+                    break;
+                }
+            }
+        });
+        let output = stream::unfold(daemon_r, |mut r| async move {
+            let mut buf = vec![0u8; 8192];
+            match r.read(&mut buf).await {
+                Ok(0) | Err(_) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((Ok(ExecOutput::Stdout(Bytes::from(buf))), r))
+                }
+            }
+        })
+        .boxed();
+        Ok(ProxyChannel {
+            stdin: Box::pin(daemon_w),
+            output,
+        })
     }
 }
 
@@ -374,6 +534,15 @@ fn simulate(sb: &Sandbox, args: &[&str]) -> (i64, Vec<u8>, Vec<u8>) {
             (0, out.into_bytes(), vec![])
         }
         ["echo", rest @ ..] => (0, format!("{}\n", rest.join(" ")).into_bytes(), vec![]),
+        ["env"] => {
+            let out: String = sb
+                .spec
+                .env
+                .iter()
+                .map(|(k, v)| format!("{k}={v}\n"))
+                .collect();
+            (0, out.into_bytes(), vec![])
+        }
         ["true"] => (0, vec![], vec![]),
         ["false"] => (1, vec![], vec![]),
         [cmd, ..] => (

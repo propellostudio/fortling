@@ -2,7 +2,8 @@
 //!
 //! Spec commands (`init`, `validate`, `resolve`, `schema`) run locally. `daemon`
 //! runs the daemon; the lifecycle commands (`up`, `status`, `stop`, `down`,
-//! `exec`) talk to it over its Unix socket.
+//! `exec`, `logs`) talk to it over its Unix socket. `secrets` works on the OS
+//! keychain directly.
 
 mod lifecycle;
 
@@ -103,6 +104,35 @@ enum Command {
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         cmd: Vec<String>,
     },
+    /// Show this repo's session log (egress requests, blocked and allowed).
+    Logs {
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// How many of the latest entries to show.
+        #[arg(long, short = 'n', default_value_t = 50)]
+        tail: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Store and check the secrets agent.yaml refers to.
+    Secrets {
+        #[command(subcommand)]
+        command: SecretsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum SecretsCommand {
+    /// Store a value in the OS keychain (read from the terminal without echo, or from stdin).
+    Set {
+        /// A keychain:// reference, e.g. keychain://agentd/anthropic-api-key.
+        reference: String,
+    },
+    /// Check that every secret agent.yaml refers to can be read. Never prints values.
+    Check {
+        #[command(flatten)]
+        target: Target,
+    },
 }
 
 #[derive(clap::Args)]
@@ -195,7 +225,78 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let code = code?;
             Ok(ExitCode::from(code.clamp(0, 255) as u8))
         }
+        Command::Logs { file, tail, json } => {
+            let path = spec_path(file.as_deref())?;
+            rt()?
+                .block_on(lifecycle::logs(&path, tail, json))
+                .map(|_| ExitCode::SUCCESS)
+        }
+        Command::Secrets { command } => secrets(command),
         other => run_spec(other).map(|_| ExitCode::SUCCESS),
+    }
+}
+
+fn secrets(command: SecretsCommand) -> Result<ExitCode> {
+    use agentd_secrets::{SecretRef, SecretStore, SecretValue, SystemStore};
+    use std::io::{IsTerminal, Read};
+    match command {
+        SecretsCommand::Set { reference } => {
+            let r: SecretRef = reference.parse()?;
+            if matches!(r, SecretRef::Env(_)) {
+                bail!(
+                    "{r} is read from the daemon's environment; export it before `agentd daemon`"
+                );
+            }
+            let value = if std::io::stdin().is_terminal() {
+                rpassword::prompt_password(format!("Value for {r}: "))?
+            } else {
+                let mut v = String::new();
+                std::io::stdin().read_to_string(&mut v)?;
+                v.strip_suffix('\n')
+                    .map(|v| v.strip_suffix('\r').unwrap_or(v))
+                    .unwrap_or(&v)
+                    .to_string()
+            };
+            if value.is_empty() {
+                bail!("empty value: nothing stored");
+            }
+            SystemStore.set(&r, &SecretValue::new(value))?;
+            println!("stored {r}");
+            Ok(ExitCode::SUCCESS)
+        }
+        SecretsCommand::Check { target } => {
+            let (path, text) = read_target(&target)?;
+            let (_, spec, _) = agentd_spec::resolve(&text, target.profile.as_deref())
+                .with_context(|| format!("{}", path.display()))?;
+            if spec.secrets.is_empty() {
+                println!("{}: no secrets", path.display());
+                return Ok(ExitCode::SUCCESS);
+            }
+            let mut ok = true;
+            for (name, s) in &spec.secrets {
+                let r: SecretRef = s.from.parse()?;
+                let note = if matches!(r, SecretRef::Env(_)) {
+                    " (read from this shell; the daemon reads its own environment)"
+                } else {
+                    ""
+                };
+                match SystemStore.get(&r) {
+                    Ok(_) => println!("ok       {name}  {r}{note}"),
+                    Err(e) => {
+                        ok = false;
+                        println!("missing  {name}  {e}{note}");
+                        if matches!(r, SecretRef::Keychain { .. }) {
+                            println!("         store it with: agentd secrets set {r}");
+                        }
+                    }
+                }
+            }
+            Ok(if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
     }
 }
 

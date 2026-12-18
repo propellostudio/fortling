@@ -93,6 +93,9 @@ pub struct Network {
 #[serde(deny_unknown_fields)]
 pub struct Egress {
     pub default: EgressDefault,
+    /// May allowed hosts resolve to private addresses? Same deny/allow values.
+    #[serde(rename = "privateNetworks")]
+    pub private_networks: EgressDefault,
     pub allow: Vec<String>,
 }
 
@@ -227,16 +230,18 @@ fn weakened_preset(r: &Resolved) -> Vec<String> {
     for (ptr, weaker) in [
         ("/runtime/isolation", "container"),
         ("/network/egress/default", "allow"),
+        ("/network/egress/privateNetworks", "allow"),
     ] {
         let from_preset = preset.pointer(ptr);
         let now = r.value.pointer(ptr);
-        if now.and_then(serde_json::Value::as_str) == Some(weaker) && now != from_preset {
-            if let Some(o) = r.origin(ptr) {
-                out.push(format!(
-                    "{ptr} is '{weaker}' ({}), weaker than preset {}",
-                    o.layer, r.preset
-                ));
-            }
+        if now.and_then(serde_json::Value::as_str) == Some(weaker)
+            && now != from_preset
+            && let Some(o) = r.origin(ptr)
+        {
+            out.push(format!(
+                "{ptr} is '{weaker}' ({}), weaker than preset {}",
+                o.layer, r.preset
+            ));
         }
     }
     let preset_protected: Vec<&serde_json::Value> = preset

@@ -215,8 +215,8 @@ classified and drift repaired.
 - **Kernel privileges:** `cap_drop: ALL`, `no-new-privileges`, `privileged:
   false`, a private IPC namespace, and a 4096-process limit.
 - **Memory:** `memory_swap = memory`, so no swap on top of the limit.
-- **Network:** `network_mode: none` in M1. Egress fails closed until M2's proxy
-  exists. Specs that allow egress get a warning; they do not get a network.
+- **Network:** `network_mode: none` unless the spec allows egress or has
+  secrets; then only the per-sandbox proxy network (D29).
 - **Process model:** the container's main process is `sleep infinity` under
   Docker's init. Agents and commands run through `exec`, so the agent never owns
   PID 1.
@@ -302,3 +302,145 @@ The daemon talks to a local engine: the default socket, or `DOCKER_HOST` pointin
 at a Unix socket. bollard is built without TLS or SSH support. Tests never use a
 remote engine (D17). If remote engines are ever supported, they go over TLS or
 SSH, never plain TCP, which is unauthenticated root.
+
+## M2 decisions
+
+## D29. Egress topology: a proxy sidecar per sandbox, transparent by DNS
+
+```
+sandbox ──(<id>-net: internal, no host address)── <id>-proxy ──(agentd-egress)── internet
+```
+
+- **No network unless needed.** A spec with no allowed host and no secret gets
+  `NetworkSpec::None` (only loopback), as in M1. Anything else gets the proxy.
+- **The sandbox's only peer is its proxy.** `<id>-net` is a Docker `internal`
+  network with `inhibit_ipv4` (the host side of the bridge has no address), so
+  the sandbox cannot reach the internet, the host, or other containers.
+- **Transparent, not proxy settings.** The proxy is the sandbox's resolver.
+  Allowed names resolve to the proxy itself and every other name is NXDOMAIN. The
+  proxy listens on 443 (it routes by TLS SNI) and 80 (by `Host`). No
+  `HTTP(S)_PROXY` variables are needed, so tools that ignore them (Node's
+  `fetch`, Go, git over HTTPS) work unchanged. Only HTTP and HTTPS on the standard
+  ports leave the sandbox. SSH, other ports and raw TCP are not supported in the
+  MVP.
+- **Every DNS path ends at the proxy.** `/etc/resolv.conf` is a read-only file
+  naming the proxy. Docker's embedded resolver (127.0.0.11) is also configured to
+  forward to the proxy, so querying it directly cannot reach the host's
+  resolvers. A proxy that is not up yet means `nameserver 127.0.0.1`, which
+  fails closed.
+- **Proxies cannot reach each other.** `agentd-egress` has inter-container
+  traffic disabled.
+- **The proxy runs on runc, even for gVisor sandboxes.** It is our code (Rust, no
+  `unsafe` in its own crate) and runs as uid 65532, with all capabilities
+  dropped, `no-new-privileges`, a read-only root filesystem and tight limits. It
+  binds 53/80/443 through the namespaced `ip_unprivileged_port_start` sysctl
+  rather than a capability. Running it under gVisor too is a later hardening
+  step.
+- **Upstream addresses are checked after DNS.** Loopback, link-local (including
+  169.254.169.254, cloud metadata), unspecified, multicast and reserved addresses
+  are always refused. Private ranges (RFC 1918, ULA, CGNAT) are refused unless
+  `network.egress.privateNetworks: allow` (new field, `deny` in every preset; a
+  widening change). This stops an allowed name that resolves to an internal
+  address from turning the proxy into a way into the host's network.
+- **Policy updates are live.** The allow list, `privateNetworks` and secret
+  bindings live in the proxy's config, not in the container definition. Edits
+  are pushed without recreating the sandbox, and the proxy re-checks policy for
+  every request, including on connections that are already open. Adding or
+  removing a secret changes the sandbox's environment, so it recreates.
+
+## D30. Secrets: placeholders in the sandbox, values only in the proxy
+
+- **Placeholders:** the sandbox sees `NAME=agp_placeholder_<32 hex>` (128
+  random bits). It is minted once per session and persisted in the session record
+  (it is not secret), so the environment stays stable across restarts.
+- **Substitution, only where the spec allows it:** in requests to the secret's
+  `hosts`, over TLS that the proxy verified against public roots. Headers are
+  substituted by default, including inside `Authorization: Basic` (git over
+  HTTPS). Query and body substitution are per-secret opt-ins (D10). A body is
+  buffered (16 MiB at most) only when body substitution is on.
+- **Never over plain HTTP.** On port 80 nothing is substituted.
+- **Unbound hosts are not decrypted.** An allowed host with no secret bound to it
+  is tunnelled after the SNI check. The proxy never sees its traffic, and a
+  placeholder sent there stays a placeholder.
+- **Responses are scrubbed.** Real values in response headers and bodies are
+  replaced with the placeholder, so a server that echoes a key cannot hand it to
+  the sandbox. To make bodies readable, the proxy asks inspected hosts for
+  `identity` encoding. If a server compresses anyway, the response passes through
+  unscrubbed with a warning in the log. Values shorter than 8 bytes are not
+  scrubbed.
+- **Domain fronting:** on inspected hosts the `Host` header must match the SNI
+  (421 otherwise). On tunnelled hosts the proxy cannot see `Host`: SNI filtering
+  has the usual CDN domain-fronting limitation.
+- **Where values live:** the OS keychain (macOS Keychain, or Secret Service on
+  Linux, through the `keyring` crate) or the daemon's environment for `env://`.
+  The daemon reads them when it configures a proxy and writes them once to the
+  proxy's stdin. They are not kept in the daemon, written to disk, put in
+  container definitions or environment, or logged. A missing secret fails
+  `agentd up` with the exact `agentd secrets set …` command.
+- **CLI:** `agentd secrets set <keychain://…>` reads a value without echo (or
+  from stdin). `agentd secrets check` reports which references resolve. It never
+  prints values.
+
+## D31. The per-sandbox CA and trust bundle
+
+- **When:** only for sandboxes with secrets, to decrypt the hosts those secrets
+  are bound to.
+- **Where it lives:** the CA is generated per session and stored in
+  `<state>/sessions/<id>/` (key mode 0600). It is sent to that sandbox's proxy
+  over the control stream. It is never mounted, and it is deleted on `agentd
+  down`. Only that one sandbox trusts it.
+- **What the sandbox gets:** a read-only trust bundle (Mozilla's roots, from
+  `webpki-root-certs`, plus the sandbox CA) mounted over
+  `/etc/ssl/certs/ca-certificates.crt`, and the CA certificate alone at
+  `/etc/agentd/ca.pem`. It also gets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
+  `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `PIP_CERT`, so
+  Node, curl, git, Python and Go trust inspected hosts. Clients that pin
+  certificates or carry their own roots fail only on inspected hosts, and fail
+  closed.
+
+## D32. TLS crypto provider: *ring* for now
+
+rustls deprecates its *ring* provider because *ring* has no post-quantum key
+exchange. The alternative, aws-lc-rs, includes OpenSSL-licensed code, which we
+have not cleared under D18. The proxy uses *ring* explicitly, and only for
+connections it decrypts (secret-bound hosts). Tunnelled TLS stays end to end
+between the sandbox's client and the real server. To revisit: move to aws-lc-rs
+once its license is reviewed.
+
+## D33. Daemon ↔ proxy control over the attached stdin/stdout
+
+The daemon talks to the proxy in JSON lines over the container's stdin and stdout
+(Docker attach): hello and version check, config, ready, events. So:
+
+- no control port is published;
+- nothing about the policy or secrets is in the container definition (`docker
+  inspect` shows none of it);
+- a restarted daemon reattaches and resends the config.
+
+A proxy that restarts has no config, and refuses everything until the daemon
+(which notices within one tick) configures it again. Events go to the session
+log `<state>/logs/<id>.jsonl` (0600) as `{"ts", "source": "egress", "kind":
+"dns"|"tls"|"http"|"warning", …}`. They record host, rule, status and secret
+*names*; paths are logged without query strings. `agentd logs` shows them. M6
+builds the activity drawer on this log.
+
+The driver interface gains `NetworkSpec::Proxied { image, scratch_dir }`,
+`SandboxInfo.proxy` and `proxy_channel()`. These replace the never-implemented
+`attach_network` stub: the proxy is attached at creation, so it is part of the
+sandbox's definition, not a later mutation.
+
+## D34. The proxy image is built locally and never pulled
+
+`agentd-proxy:<version>` is built from this repository by
+`scripts/build-proxy-image.sh`: Rust stage, then distroless `cc-debian12:nonroot`.
+The Docker driver refuses to pull it, because a registry name could be squatted.
+A missing image fails `agentd up` with the build command. M5's image catalog will
+build it alongside the base images. Base images are referenced by tag for now;
+pinning them by digest is a follow-up.
+
+## D35. MSRV 1.88
+
+RustSec advisories (`time` < 0.3.47 via rcgen/x509-parser; `quick-xml` < 0.41 via
+Tauri's `plist`) needed releases that require Rust 1.88. The MSRV-aware resolver
+held them back at `rust-version = 1.85`. We now declare 1.88; CI builds on
+stable.

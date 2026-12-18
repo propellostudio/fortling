@@ -47,6 +47,9 @@ fn new_daemon(state: &std::path::Path, fake: Arc<FakeDriver>) -> Arc<Daemon> {
             state_dir: state.into(),
             tick: Duration::from_secs(3600),
             home: None,
+            proxy_image: "agentd-proxy:test".into(),
+            secrets: Arc::new(agentd_secrets::MemoryStore::default()),
+            test_upstream_roots_pem: None,
         },
         reg,
     )
@@ -144,9 +147,15 @@ async fn widening_needs_matching_approval() {
     ));
     e.edit(&wide);
     let r = e.up(Some(n.digest)).await.ok().unwrap();
-    assert_eq!(r.actions, ["created sandbox"]);
+    assert_eq!(
+        r.actions,
+        ["created sandbox", "egress proxy: allows registry.npmjs.org"]
+    );
     // Approved once; the same spec does not ask again.
-    assert_eq!(e.up_ok().await.actions, ["no changes"]);
+    assert_eq!(
+        e.up_ok().await.actions,
+        ["no changes", "egress proxy: allows registry.npmjs.org"]
+    );
 }
 
 #[tokio::test]

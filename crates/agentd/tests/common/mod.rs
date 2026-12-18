@@ -1,6 +1,13 @@
 //! Helpers shared by the agentd integration tests.
 #![allow(dead_code)]
 
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use agentd_api::SessionStatus;
+
 /// Filesystem types that never expose host paths.
 const PSEUDO_FS: &[&str] = &[
     "proc",
@@ -27,9 +34,14 @@ const PSEUDO_FS: &[&str] = &[
 /// Mount points Docker itself manages (generated files, not user host paths).
 const RUNTIME_FILES: &[&str] = &["/etc/hosts", "/etc/hostname", "/etc/resolv.conf"];
 
-/// Runtime binaries bind-mounted from the engine's installation. Allowed only
-/// read-only: `docker-init` (tini, from `init: true`) reaps orphaned processes.
-const RUNTIME_BINARIES_RO: &[&str] = &["/usr/sbin/docker-init"];
+/// Host files allowed only read-only: the engine's `docker-init` (tini, from
+/// `init: true`, reaps orphaned processes), and the trust files agentd writes for
+/// sandboxes with secrets (public roots + the sandbox CA certificate; never a key).
+const RUNTIME_BINARIES_RO: &[&str] = &[
+    "/usr/sbin/docker-init",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/agentd/ca.pem",
+];
 
 /// From `/proc/self/mountinfo`, every mount that could expose a host path
 /// anywhere other than /workspace. Must be empty.
@@ -111,4 +123,138 @@ pub fn write_repo(dir: &std::path::Path, yaml: &str) -> std::path::PathBuf {
     let p = dir.join("agent.yaml");
     std::fs::write(&p, yaml).unwrap();
     p.canonicalize().unwrap()
+}
+
+pub struct Daemon {
+    child: Child,
+    pub socket: PathBuf,
+    pub state: PathBuf,
+    pub home: PathBuf,
+    _tmp: tempfile::TempDir,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn start_daemon() -> Daemon {
+    start_daemon_with(&[])
+}
+
+/// Start `agentd daemon` with its own socket, state and HOME, plus `envs`.
+pub fn start_daemon_with(envs: &[(&str, &str)]) -> Daemon {
+    // Short base path: Unix socket paths are limited to ~104 bytes.
+    let tmp = tempfile::Builder::new()
+        .prefix("agd")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = tmp.path().join("run/agentd.sock");
+    let state = tmp.path().join("state");
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_agentd"))
+        .arg("daemon")
+        .env("AGENTD_SOCKET", &socket)
+        .env("AGENTD_STATE_DIR", &state)
+        .env("AGENTD_ENABLE_FAKE_DRIVER", "1")
+        .env("AGENTD_TICK_MS", "500")
+        .env("HOME", &home)
+        .envs(envs.iter().copied())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !socket.exists() {
+        assert!(Instant::now() < deadline, "daemon did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Daemon {
+        child,
+        socket,
+        state,
+        home,
+        _tmp: tmp,
+    }
+}
+
+impl Daemon {
+    pub fn cli(&self, args: &[&str], cwd: &Path) -> Output {
+        self.cli_stdin(args, cwd, None)
+    }
+
+    pub fn cli_stdin(&self, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agentd"))
+            .args(args)
+            .current_dir(cwd)
+            .env("AGENTD_SOCKET", &self.socket)
+            .env("AGENTD_STATE_DIR", &self.state)
+            .env("HOME", &self.home)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(input) = stdin {
+            child.stdin.take().unwrap().write_all(input).unwrap();
+        }
+        child.wait_with_output().unwrap()
+    }
+
+    pub fn ok(&self, args: &[&str], cwd: &Path) -> String {
+        let out = self.cli(args, cwd);
+        assert!(
+            out.status.success(),
+            "agentd {args:?} failed\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    pub fn status(&self, cwd: &Path) -> SessionStatus {
+        let v: Vec<SessionStatus> =
+            serde_json::from_str(&self.ok(&["status", "--json"], cwd)).unwrap();
+        v.into_iter().next().expect("one session")
+    }
+}
+
+/// Runs `agentd down` for a repo when dropped, so a failing test does not leave
+/// a sandbox behind on the engine.
+pub struct DownOnDrop<'a> {
+    pub d: &'a Daemon,
+    pub repo: PathBuf,
+}
+
+impl Drop for DownOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = self.d.cli(&["down"], &self.repo);
+    }
+}
+
+/// Whether a Docker engine is reachable. With `AGENTD_REQUIRE_DOCKER=1` (CI and
+/// the test VM) a missing engine fails the test instead of skipping it.
+pub fn docker_available() -> Result<(), String> {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let r = rt.block_on(async {
+        let d = agentd_driver_docker::DockerDriver::connect().map_err(|e| e.to_string())?;
+        d.ping().await.map_err(|e| e.to_string())
+    });
+    if let Err(e) = &r
+        && std::env::var("AGENTD_REQUIRE_DOCKER").as_deref() == Ok("1")
+    {
+        panic!("AGENTD_REQUIRE_DOCKER=1 but no Docker engine is reachable: {e}");
+    }
+    r
+}
+
+/// Same, for the gVisor tier (`AGENTD_REQUIRE_GVISOR=1`).
+pub fn require_gvisor() -> bool {
+    std::env::var("AGENTD_REQUIRE_GVISOR").as_deref() == Ok("1")
 }

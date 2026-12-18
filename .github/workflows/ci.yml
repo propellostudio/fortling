@@ -56,7 +56,10 @@ jobs:
           sudo systemctl reload docker
           docker info --format '{{json .Runtimes}}'
       - run: docker pull node:24-bookworm-slim
-      - run: cargo test -p agentd --test lifecycle -- --nocapture
+      - name: Build the egress proxy image
+        run: scripts/build-proxy-image.sh
+      # The M2 security suite is release-blocking.
+      - run: cargo test -p agentd --test lifecycle --test security -- --nocapture --test-threads=1
 
   frontend:
     name: App frontend

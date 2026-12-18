@@ -5,7 +5,8 @@
 //! daemon applies them (DECISIONS D11), whoever edited the file. Tightening and
 //! neutral changes apply directly.
 //!
-//! M2 adds egress decisions (host → allow/deny + the rule that decided it).
+//! Egress decisions themselves (host → allow/deny and the rule that decided it)
+//! are made by the proxy, `agentd-proxy::policy`, from the same spec values.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -216,6 +217,19 @@ pub fn diff(old: &ResolvedSpec, new: &ResolvedSpec) -> Vec<Change> {
             dir,
         );
     }
+    if oe.private_networks != ne.private_networks {
+        let dir = if ne.private_networks == EgressDefault::Allow {
+            Direction::Widen
+        } else {
+            Direction::Tighten
+        };
+        add(
+            &mut out,
+            "network.egress.privateNetworks",
+            format!("{:?} → {:?}", oe.private_networks, ne.private_networks).to_lowercase(),
+            dir,
+        );
+    }
     set_diff(
         &mut out,
         "network.egress.allow",
@@ -390,6 +404,20 @@ mod tests {
         assert_eq!(
             dirs(&diff(&b, &a)),
             vec![("workspace.protected".into(), Direction::Tighten)]
+        );
+    }
+
+    #[test]
+    fn private_networks_widen_and_tighten() {
+        let a = spec("version: 1\n");
+        let b = spec("version: 1\nnetwork: { egress: { privateNetworks: allow } }\n");
+        assert!(diff(&a, &b).iter().any(
+            |c| c.field == "network.egress.privateNetworks" && c.direction == Direction::Widen
+        ));
+        assert!(
+            diff(&b, &a)
+                .iter()
+                .all(|c| c.direction == Direction::Tighten)
         );
     }
 

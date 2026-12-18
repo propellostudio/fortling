@@ -1,0 +1,9 @@
+# Keep the proxy image build context small and free of local state.
+target
+target-mac
+app/target-mac
+app/node_modules
+app/dist
+.dev
+.git
+**/.DS_Store

@@ -32,11 +32,28 @@ pub async fn daemon() -> Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(10_000);
     let registry = agentd::default_registry()?;
+    let proxy_image = std::env::var("AGENTD_PROXY_IMAGE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(agentd::daemon::default_proxy_image);
+    let test_upstream_roots_pem = match std::env::var_os("AGENTD_TEST_UPSTREAM_CA_FILE") {
+        Some(p) => {
+            tracing::warn!(file = ?p, "tests only: egress proxies will also trust this CA for upstream TLS");
+            Some(
+                std::fs::read_to_string(&p)
+                    .with_context(|| format!("{}", Path::new(&p).display()))?,
+            )
+        }
+        None => None,
+    };
     let d = Daemon::new(
         Config {
             state_dir: state_dir.clone(),
             tick: Duration::from_millis(tick_ms),
             home: agentd::paths::home(),
+            proxy_image,
+            secrets: std::sync::Arc::new(agentd_secrets::SystemStore),
+            test_upstream_roots_pem,
         },
         registry,
     )?;
@@ -225,6 +242,86 @@ pub async fn stop(spec_path: &Path) -> Result<()> {
         .await?;
     print_status(&s);
     Ok(())
+}
+
+pub async fn logs(spec_path: &Path, tail: usize, json: bool) -> Result<()> {
+    let id = agentd_api::session_id(spec_path);
+    let entries: Vec<serde_json::Value> = client()?
+        .expect::<(), _>(
+            Method::GET,
+            &format!("/v1/sessions/{id}/log?tail={tail}"),
+            None,
+        )
+        .await?;
+    for e in entries {
+        if json {
+            println!("{e}");
+        } else {
+            println!("{}", format_log_entry(&e));
+        }
+    }
+    Ok(())
+}
+
+/// One log entry as a line for people.
+pub fn format_log_entry(e: &serde_json::Value) -> String {
+    let s = |k: &str| e.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let ts = e.get("ts").and_then(|v| v.as_u64()).unwrap_or(0) / 1000;
+    let time = format!(
+        "{:02}:{:02}:{:02}",
+        (ts / 3600) % 24,
+        (ts / 60) % 60,
+        ts % 60
+    );
+    let allowed = e.get("allowed").and_then(|v| v.as_bool());
+    let verdict = match allowed {
+        Some(true) => "allowed",
+        Some(false) => "BLOCKED",
+        None => "",
+    };
+    match s("kind") {
+        "dns" => format!(
+            "{time} {verdict:7} dns   {} {}  ({})",
+            s("qtype"),
+            s("name"),
+            s("rule")
+        ),
+        "tls" => {
+            let host = e.get("host").and_then(|v| v.as_str()).unwrap_or("?");
+            let mode = e.get("mode").and_then(|v| v.as_str()).unwrap_or("-");
+            format!("{time} {verdict:7} tls   {host} [{mode}]  ({})", s("rule"))
+        }
+        "http" => {
+            let status = e
+                .get("status")
+                .and_then(|v| v.as_u64())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let secrets: Vec<String> = e
+                .get("secrets")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let sec = if secrets.is_empty() {
+                String::new()
+            } else {
+                format!(" secrets: {}", secrets.join(","))
+            };
+            format!(
+                "{time} {verdict:7} http  {} {}{} {status}{sec}  ({})",
+                s("method"),
+                s("host"),
+                s("path"),
+                s("rule")
+            )
+        }
+        "warning" => format!("{time} warning {}", s("message")),
+        _ => format!("{time} {e}"),
+    }
 }
 
 pub async fn down(spec_path: &Path) -> Result<()> {

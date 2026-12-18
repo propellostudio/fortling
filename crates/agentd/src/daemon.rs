@@ -19,22 +19,36 @@ use agentd_api::{
     NeedsApproval, Pending, PendingReason, Phase, SessionStatus, UpRequest, UpResponse, exec,
 };
 use agentd_driver::{
-    ExecRequest, ExecSession, LABEL_SPEC_DIGEST, Registry, SandboxDriver, SandboxInfo, SandboxState,
+    ExecRequest, ExecSession, LABEL_SPEC_DIGEST, ProxySpec, Registry, SandboxDriver, SandboxInfo,
+    SandboxState,
 };
 use agentd_policy::{Change, Direction};
+use agentd_secrets::SecretStore;
 use agentd_spec::ResolvedSpec;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-use crate::sandbox::{self, Desired, HostContext};
+use crate::egress::{self, SessionFiles};
+use crate::sandbox::{self, Desired, HostContext, NetPlan};
 
 pub struct Config {
     pub state_dir: PathBuf,
     /// How often to check timeouts and drift.
     pub tick: Duration,
     pub home: Option<PathBuf>,
+    /// Image (or driver artefact) that runs `agentd-proxy`.
+    pub proxy_image: String,
+    /// Where real secret values come from.
+    pub secrets: Arc<dyn SecretStore>,
+    /// Tests only: extra roots the proxies trust for upstream TLS.
+    pub test_upstream_roots_pem: Option<String>,
+}
+
+/// The default proxy image: built locally from this repository, never pulled.
+pub fn default_proxy_image() -> String {
+    format!("agentd-proxy:{}", env!("CARGO_PKG_VERSION"))
 }
 
 /// What the daemon persists per session.
@@ -49,6 +63,17 @@ struct Record {
     desired_running: bool,
     /// Stopped by the daemon because the timeout elapsed.
     expired: bool,
+    /// Secret name → placeholder the sandbox sees. Not secret; stable for the
+    /// life of the session so the sandbox's environment does not change.
+    #[serde(default)]
+    placeholders: BTreeMap<String, String>,
+}
+
+/// What a proxied sandbox needs: how to build it, and what to tell its proxy.
+struct Prepared {
+    plan: NetPlan,
+    values: std::collections::HashMap<String, String>,
+    ca: Option<agentd_proxy::protocol::Ca>,
 }
 
 struct Session {
@@ -77,6 +102,7 @@ pub struct Daemon {
     registry: Registry,
     sessions: Mutex<BTreeMap<String, Session>>,
     watcher: StdMutex<Option<notify::RecommendedWatcher>>,
+    egress: egress::Controller,
 }
 
 /// Digest of a resolved spec, used to bind an approval to exactly what was shown.
@@ -125,11 +151,13 @@ impl Daemon {
                 }
             }
         }
+        let egress = egress::Controller::new(&cfg.state_dir);
         Ok(Arc::new(Self {
             cfg,
             registry,
             sessions: Mutex::new(sessions),
             watcher: StdMutex::new(None),
+            egress,
         }))
     }
 
@@ -239,7 +267,78 @@ impl Daemon {
         Ok(())
     }
 
+    /// Prepare the network plan (placeholders, CA, trust files) and read the
+    /// secret values. `None` when the spec allows no egress and has no secrets.
+    async fn prepare(
+        &self,
+        id: &str,
+        spec: &ResolvedSpec,
+        old: &BTreeMap<String, String>,
+    ) -> Result<Option<Prepared>> {
+        if !egress::needs_proxy(spec) {
+            return Ok(None);
+        }
+        let files = SessionFiles::new(&self.cfg.state_dir, id);
+        let values = egress::read_secrets(self.cfg.secrets.clone(), spec).await?;
+        let ca = if spec.secrets.is_empty() {
+            None
+        } else {
+            Some(files.ensure_ca(id)?)
+        };
+        std::fs::create_dir_all(files.net_dir())?;
+        let plan = NetPlan {
+            proxy: ProxySpec {
+                image: self.cfg.proxy_image.clone(),
+                scratch_dir: files.net_dir(),
+            },
+            placeholders: egress::placeholders(spec, old),
+            trust: ca.as_ref().map(|_| (files.bundle(), files.ca_cert())),
+        };
+        Ok(Some(Prepared { plan, values, ca }))
+    }
+
+    /// Tell the sandbox's proxy what to enforce, and wait until it does.
+    async fn push_egress(
+        &self,
+        driver: &dyn SandboxDriver,
+        id: &str,
+        spec: &ResolvedSpec,
+        p: &Prepared,
+    ) -> Result<()> {
+        let info = driver
+            .inspect(id)
+            .await?
+            .ok_or_else(|| anyhow!("sandbox '{id}' is gone"))?;
+        let proxy = info
+            .proxy
+            .ok_or_else(|| anyhow!("sandbox '{id}' has no egress proxy"))?;
+        let listen = proxy
+            .address
+            .ok_or_else(|| anyhow!("the egress proxy of '{id}' is not running"))?;
+        let cfg = egress::proxy_config(
+            egress::ConfigInputs {
+                spec,
+                placeholders: &p.plan.placeholders,
+                values: &p.values,
+                ca: p.ca.as_ref(),
+                listen,
+                extra_upstream_roots_pem: self.cfg.test_upstream_roots_pem.as_deref(),
+            },
+            self.egress.next_generation(),
+        )?;
+        self.egress
+            .push(driver, id, cfg)
+            .await
+            .context("configuring the egress proxy")
+    }
+
+    /// The last `n` entries of a session's log.
+    pub fn log(&self, id: &str, n: usize) -> Result<Vec<serde_json::Value>> {
+        egress::tail_log(&self.egress.log_path(id), n)
+    }
+
     fn forget(&self, id: &str) {
+        let _ = std::fs::remove_dir_all(SessionFiles::new(&self.cfg.state_dir, id).dir);
         let _ = std::fs::remove_file(
             self.cfg
                 .state_dir
@@ -291,8 +390,29 @@ impl Daemon {
             old_driver.destroy(&id).await.map_err(anyhow::Error::from)?;
         }
         let host = self.host_context(driver.as_ref()).await?;
-        let desired = sandbox::build(&id, &spec_path, &spec, &host).map_err(UpError::Invalid)?;
-        let actions = apply(driver.as_ref(), &desired).await?;
+        let old_placeholders = existing
+            .as_ref()
+            .map(|r| r.placeholders.clone())
+            .unwrap_or_default();
+        let prepared = self
+            .prepare(&id, &spec, &old_placeholders)
+            .await
+            .map_err(UpError::Invalid)?;
+        let desired = sandbox::build(
+            &id,
+            &spec_path,
+            &spec,
+            &host,
+            prepared.as_ref().map(|p| &p.plan),
+        )
+        .map_err(UpError::Invalid)?;
+        let mut actions = apply(driver.as_ref(), &desired).await?;
+        if let Some(p) = &prepared {
+            self.push_egress(driver.as_ref(), &id, &spec, p).await?;
+            actions.push(egress_summary(&spec));
+        } else {
+            self.egress.forget(&id).await;
+        }
 
         let record = Record {
             id: id.clone(),
@@ -302,6 +422,7 @@ impl Daemon {
             applied: spec,
             desired_running: true,
             expired: false,
+            placeholders: prepared.map(|p| p.plan.placeholders).unwrap_or_default(),
         };
         self.save(&record)?;
         let mut warnings = spec_warnings;
@@ -351,6 +472,7 @@ impl Daemon {
             return Ok(None);
         };
         self.driver(&s.record.driver)?.stop(id).await?;
+        self.egress.forget(id).await;
         s.record.desired_running = false;
         self.save(&s.record)?;
         Ok(Some(self.status_of(s).await))
@@ -363,6 +485,7 @@ impl Daemon {
             return Ok(false);
         };
         self.driver(&s.record.driver)?.destroy(id).await?;
+        self.egress.forget(id).await;
         sessions.remove(id);
         self.forget(id);
         Ok(true)
@@ -492,16 +615,46 @@ impl Daemon {
             }
             Some(SandboxInfo {
                 state: SandboxState::Running,
+                proxy,
                 ..
             }) => {
+                // A proxied sandbox whose proxy died, or that we have not yet
+                // talked to since the daemon started: restart and reconfigure.
+                if let Some(proxy) = proxy
+                    && (!proxy.running || !self.egress.connected(&r.id).await)
+                {
+                    if !proxy.running {
+                        tracing::info!(session = %r.id, "egress proxy not running: restarting it");
+                        self.egress.forget(&r.id).await;
+                        driver.start(&r.id).await?;
+                    }
+                    let p = self
+                        .prepare(&r.id, &r.applied, &r.placeholders)
+                        .await?
+                        .ok_or_else(|| anyhow!("sandbox has a proxy but the spec needs none"))?;
+                    self.push_egress(driver.as_ref(), &r.id, &r.applied, &p)
+                        .await?;
+                }
                 s.last_error = None;
             }
             // Gone or stopped behind our back: bring it back to the applied spec.
             _ => {
                 tracing::info!(session = %r.id, "sandbox missing or stopped: reconciling");
                 let host = self.host_context(driver.as_ref()).await?;
-                let desired = sandbox::build(&r.id, &r.spec_path, &r.applied, &host)?;
+                let p = self.prepare(&r.id, &r.applied, &r.placeholders).await?;
+                let desired = sandbox::build(
+                    &r.id,
+                    &r.spec_path,
+                    &r.applied,
+                    &host,
+                    p.as_ref().map(|p| &p.plan),
+                )?;
                 apply(driver.as_ref(), &desired).await?;
+                if let Some(p) = &p {
+                    self.egress.forget(&r.id).await;
+                    self.push_egress(driver.as_ref(), &r.id, &r.applied, p)
+                        .await?;
+                }
                 s.last_error = None;
             }
         }
@@ -575,7 +728,14 @@ impl Daemon {
         }
         let driver = self.driver(&r.driver)?;
         let host = self.host_context(driver.as_ref()).await?;
-        let desired = sandbox::build(&r.id, &r.spec_path, &spec, &host)?;
+        let prepared = self.prepare(&r.id, &spec, &r.placeholders).await?;
+        let desired = sandbox::build(
+            &r.id,
+            &r.spec_path,
+            &spec,
+            &host,
+            prepared.as_ref().map(|p| &p.plan),
+        )?;
         let tightens = changes.iter().any(|c| c.direction == Direction::Tighten);
         let in_place = match driver.inspect(&r.id).await? {
             Some(info) => {
@@ -593,8 +753,15 @@ impl Daemon {
             return Ok(());
         }
         let actions = apply(driver.as_ref(), &desired).await?;
-        tracing::info!(session = %r.id, ?actions, "applied agent.yaml edit");
+        let id = s.record.id.clone();
+        if let Some(p) = &prepared {
+            self.push_egress(driver.as_ref(), &id, &spec, p).await?;
+        } else {
+            self.egress.forget(&id).await;
+        }
+        tracing::info!(session = %id, ?actions, "applied agent.yaml edit");
         s.record.applied = spec;
+        s.record.placeholders = prepared.map(|p| p.plan.placeholders).unwrap_or_default();
         s.record.expired = false;
         self.save(&s.record)?;
         s.pending = None;
@@ -650,6 +817,23 @@ pub async fn apply(driver: &dyn SandboxDriver, desired: &Desired) -> Result<Vec<
     Ok(actions)
 }
 
+fn egress_summary(spec: &ResolvedSpec) -> String {
+    let e = &spec.network.egress;
+    let hosts = if e.default == agentd_spec::model::EgressDefault::Allow {
+        "all hosts (network.egress.default: allow)".to_string()
+    } else if e.allow.is_empty() {
+        "no hosts".to_string()
+    } else {
+        e.allow.join(", ")
+    };
+    let mut out = format!("egress proxy: allows {hosts}");
+    if !spec.secrets.is_empty() {
+        let names: Vec<&str> = spec.secrets.keys().map(String::as_str).collect();
+        out.push_str(&format!("; secrets as placeholders: {}", names.join(", ")));
+    }
+    out
+}
+
 pub fn human_bytes(b: u64) -> String {
     const UNITS: [(&str, u64); 4] = [
         ("Ti", 1 << 40),
@@ -658,7 +842,7 @@ pub fn human_bytes(b: u64) -> String {
         ("Ki", 1 << 10),
     ];
     for (u, n) in UNITS {
-        if b >= n && b % n == 0 {
+        if b >= n && b.is_multiple_of(n) {
             return format!("{}{u}", b / n);
         }
     }

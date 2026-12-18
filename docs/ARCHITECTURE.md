@@ -1,8 +1,9 @@
 # Architecture
 
-> Status: **M1**. The spec, driver interface, fake and Docker drivers, policy diff,
-> daemon (socket API, reconcile, approvals, watcher, timeouts) and CLI exist.
-> Everything marked *(planned)* is designed here but not built yet.
+> Status: **M2**. The spec, driver interface, fake and Docker drivers, policy diff,
+> daemon (socket API, reconcile, approvals, watcher, timeouts), CLI, egress proxy
+> and secret broker exist. Everything marked *(planned)* is designed here but not
+> built yet.
 
 ## Principles in one paragraph
 
@@ -17,18 +18,23 @@ state the file does not.
 ```
 schema/agent.schema.json     Published JSON Schema (draft 2020-12)
 crates/
+  hostmatch/                 Host pattern matching (shared by spec checks and the proxy)
   spec/                      agentd-spec: parse, validate, merge+provenance, model, init
   driver/                    SandboxDriver trait, types, Registry, /proc/net/tcp parser;
                              no runtime libraries
   driver-fake/               In-memory driver for tests (records calls)
   driver-docker/             bollard-based driver, hardened containers, gVisor via runsc
-  policy/                    Spec diff classified widen/tighten/neutral (approvals);
-                             egress decisions in M2
+  policy/                    Spec diff classified widen/tighten/neutral (approvals)
   api/                       Daemon API types + exec WebSocket protocol, session ids
-  secrets/       (planned)   SecretSource: macOS Keychain, Secret Service, env://
-  proxy/         (planned)   Egress proxy, secret broker, allowlist DNS
+  secrets/                   Secret references; keychain (macOS Keychain / Secret
+                             Service) and env:// backends; placeholders
+  proxy/                     agentd-proxy: allowlist DNS, SNI/Host routing, TLS
+                             inspection for secret-bound hosts, substitution and
+                             response scrubbing, control protocol (lib + binary)
   agentd/                    The binary + library:
-    src/sandbox.rs           resolved spec → SandboxSpec (mount safety, isolation choice)
+    src/sandbox.rs           resolved spec → SandboxSpec (mount safety, isolation, network plan)
+    src/egress.rs            session CA + trust bundle, placeholders, proxy config,
+                             control connection, session log
     src/daemon.rs            sessions, up/approval, apply, watcher, timeout/drift tick
     src/server.rs            axum on the Unix socket; exec over WebSocket
     src/client.rs            CLI side of the API
@@ -37,12 +43,35 @@ app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/backend.ts         The only module that talks to the host (IPC today,
                              daemon HTTP for the future web console)
   src-tauri/                 Tauri backend; uses agentd-spec, later a daemon client
+images/proxy/Dockerfile      The proxy image (built locally, never pulled; D34)
 testdata/                    Fixture repos (nextjs-sample, ...)
 docs/                        DECISIONS, this file
 ```
 
 Dependency rule: nothing above `driver` may depend on `bollard` or any other
-runtime library. Only `agentd` wires `driver-docker` into the registry.
+runtime library. Only `agentd` wires `driver-docker` into the registry. The proxy
+crate knows nothing about runtimes either: the driver only starts it and carries
+its stdin/stdout.
+
+## Egress and secrets (built, M2)
+
+```
+ sandbox (placeholders only)          proxy (agentd-proxy)                      internet
+   resolv.conf → proxy ──DNS──▶  allowed name? A = proxy : NXDOMAIN
+   connect name:443    ──TLS──▶  SNI allowed? ─no─▶ close (logged)
+                                   │ yes, no secret bound ─▶ tunnel, not decrypted ──▶ host:443
+                                   │ yes, secret bound ─▶ terminate (sandbox CA),
+                                   │    Host == SNI, placeholders → values (headers;
+                                   │    query/body opt-in), verify upstream ──────────▶ host:443
+                                   │    response: values → placeholders
+   connect name:80     ──HTTP─▶  Host allowed? forward, never substitute ───────────▶ host:80
+                                 upstream IP loopback/link-local? refuse; private? per spec
+ daemon ◀──JSON lines over attached stdin/stdout──▶ proxy: hello, config, ready, events
+   events ─▶ <state>/logs/<id>.jsonl ─▶ agentd logs (M6: activity drawer)
+```
+
+Decisions: D29 (topology), D30 (secrets), D31 (CA), D32 (crypto), D33 (control
+and log), D34 (image).
 
 ## The spec pipeline (built)
 
@@ -105,11 +134,10 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
   (driver). CPU and memory are updated in place. Image, isolation, mount and
   network changes recreate the sandbox. The daemon enforces the timeout. Changes
   that widen access wait for approval (D11).
-- **Egress:** the sandbox only reaches the sidecar. The sidecar decrypts TLS (MITM,
-  using a per-sandbox CA) only for hosts that have a secret bound to them, and
-  tunnels other allowed hosts after checking CONNECT and SNI. It logs every
-  request. Real secret values reach it from the daemon over a control channel,
-  held in memory only.
+- **Egress (built):** the sandbox only reaches the sidecar. The sidecar decrypts
+  TLS (using a per-sandbox CA) only for hosts that have a secret bound to them,
+  and tunnels other allowed hosts after checking SNI. It logs every request. Real
+  secret values reach it from the daemon over its stdin, held in memory only.
 - **Preview:** listening ports are read from `/proc/net/tcp*` through the driver.
   The daemon opens streams through the sidecar's control port (sandboxes on
   internal networks cannot publish ports) and routes
@@ -125,6 +153,17 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
 - `npm run check && npm run build` in `app/`.
 - `crates/agentd/tests/daemon.rs`: daemon core against the fake driver (approval,
   in-place vs recreate, watcher rules, timeouts, drift, persistence).
+- `crates/proxy/tests/proxy.rs`: the proxy end to end in-process (real TLS both
+  sides, recording upstreams): substitution only for bound hosts, scrubbing,
+  tunnelling, blocking, Host/SNI mismatch, plain HTTP, opt-ins, DNS, live
+  tightening, refused loopback/metadata addresses.
+- `crates/agentd/tests/egress.rs`: the daemon's egress handling against the fake
+  driver (placeholders, config pushes, missing secrets, live edits, proxy crash,
+  daemon restart, log).
+- `crates/agentd/tests/security.rs`: **the M2 security checks (release-blocking)**
+  against Docker, runc and gVisor: no real key in the sandbox, example.com and
+  non-allowed DNS fail by every path, nothing but the proxy is reachable, real key
+  arrives only at the bound host, never leaks elsewhere, private ranges, log.
 - `crates/agentd/tests/lifecycle.rs`: the M1 acceptance check through the real CLI
   and daemon processes, against the fake driver and (when reachable) Docker, plus
   the gVisor tier. `AGENTD_REQUIRE_DOCKER=1` / `AGENTD_REQUIRE_GVISOR=1` make
