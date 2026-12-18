@@ -11,9 +11,10 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 KEY="$ROOT/.dev/test-vm/id_ed25519"
 KNOWN="$ROOT/.dev/test-vm/known_hosts"
 : "${TEST_VM:?set TEST_VM=agent@<vm address>}"
+[[ -s "$KNOWN" ]] || { echo "no pinned host key in $KNOWN: verify the VM fingerprint first (docs/TEST_VM.md)" >&2; exit 1; }
 
 SSH=(ssh -i "$KEY" -o IdentitiesOnly=yes -o UserKnownHostsFile="$KNOWN"
-     -o StrictHostKeyChecking=accept-new -o ForwardAgent=no -o BatchMode=yes "$TEST_VM")
+     -o StrictHostKeyChecking=yes -o ForwardAgent=no -o BatchMode=yes "$TEST_VM")
 
 if [[ $# -eq 0 ]]; then
   set -- -p agentd --test lifecycle -- --nocapture --test-threads=1

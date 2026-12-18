@@ -8,6 +8,7 @@
 # `agent` user that can use Docker (root-equivalent inside this VM; see
 # docs/TEST_VM.md) and logs in only with the given key.
 set -euo pipefail
+trap 'echo "!! setup.sh failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 PUBKEY="${1:-}"
 if [[ -z "$PUBKEY" || "$PUBKEY" != ssh-* ]]; then
@@ -28,16 +29,6 @@ echo "==> Docker Engine"
 if ! command -v docker >/dev/null; then
   curl -fsSL https://get.docker.com | sh
 fi
-
-echo "==> gVisor (runsc)"
-ARCH=$(uname -m)
-URL="https://storage.googleapis.com/gvisor/releases/release/latest/${ARCH}"
-TMP=$(mktemp -d)
-( cd "$TMP" && wget -q "$URL/runsc" "$URL/runsc.sha512" && sha512sum -c runsc.sha512 )
-install -m 0755 "$TMP/runsc" /usr/local/bin/runsc
-rm -rf "$TMP"
-/usr/local/bin/runsc install
-systemctl restart docker
 
 echo "==> agent user (key-only SSH, docker group)"
 if ! id agent >/dev/null 2>&1; then
@@ -65,11 +56,36 @@ systemctl reload ssh
 echo "==> Rust (for agent)"
 sudo -u agent -H bash -c 'command -v ~/.cargo/bin/cargo >/dev/null || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'
 
+echo "==> gVisor (runsc)"
+# Non-fatal: everything else is usable without it, and you can log in to
+# diagnose. The gVisor tests fail (not skip) until this succeeds.
+install_gvisor() {
+  local arch url tmp
+  arch=$(uname -m)
+  url="https://storage.googleapis.com/gvisor/releases/release/latest/${arch}"
+  tmp=$(mktemp -d)
+  echo "    downloading $url/runsc"
+  wget --no-verbose -O "$tmp/runsc" "$url/runsc" &&
+    wget --no-verbose -O "$tmp/runsc.sha512" "$url/runsc.sha512" &&
+    (cd "$tmp" && sha512sum -c runsc.sha512) &&
+    install -m 0755 "$tmp/runsc" /usr/local/bin/runsc &&
+    /usr/local/bin/runsc install &&
+    systemctl restart docker
+  local rc=$?
+  rm -rf "$tmp"
+  return $rc
+}
+if install_gvisor; then
+  GVISOR=installed
+else
+  GVISOR="FAILED (see the messages above; re-run this script to retry)"
+fi
+
 echo "==> pre-pull test image"
 docker pull -q node:24-bookworm-slim
 
 echo
-echo "Done. Check:"
+echo "Done. gVisor: ${GVISOR}"
 docker info --format 'runtimes: {{range $k, $v := .Runtimes}}{{$k}} {{end}}'
 echo "VM address(es): $(hostname -I)"
 echo "Next: set TEST_VM=agent@<one of the addresses above>"
