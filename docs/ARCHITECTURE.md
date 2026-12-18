@@ -1,8 +1,9 @@
 # Architecture
 
-> Status: **M2**. The spec, driver interface, fake and Docker drivers, policy diff,
-> daemon (socket API, reconcile, approvals, watcher, timeouts), CLI, egress proxy
-> and secret broker exist. Everything marked *(planned)* is designed here but not
+> Status: **M3**. The spec, driver interface, fake and Docker drivers, policy diff,
+> daemon (socket API, reconcile, approvals, watcher, timeouts), CLI, egress proxy,
+> secret broker, agent terminal, base/node-24 image and the desktop app's
+> terminal exist. Everything marked *(planned)* is designed here but not
 > built yet.
 
 ## Principles in one paragraph
@@ -25,7 +26,10 @@ crates/
   driver-fake/               In-memory driver for tests (records calls)
   driver-docker/             bollard-based driver, hardened containers, gVisor via runsc
   policy/                    Spec diff classified widen/tighten/neutral (approvals)
-  api/                       Daemon API types + exec WebSocket protocol, session ids
+  api/                       Daemon API types, exec and agent-terminal WebSocket
+                             protocols, session ids
+  client/                    agentd-client: the socket client and paths, shared by
+                             the CLI and the desktop app
   secrets/                   Secret references; keychain (macOS Keychain / Secret
                              Service) and env:// backends; placeholders
   proxy/                     agentd-proxy: allowlist DNS, SNI/Host routing, TLS
@@ -36,14 +40,17 @@ crates/
     src/egress.rs            session CA + trust bundle, placeholders, proxy config,
                              control connection, session log
     src/daemon.rs            sessions, up/approval, apply, watcher, timeout/drift tick
-    src/server.rs            axum on the Unix socket; exec over WebSocket
-    src/client.rs            CLI side of the API
-    src/lifecycle.rs         up/status/stop/down/exec commands
+    src/server.rs            axum on the Unix socket; exec and agent terminal over WebSocket
+    src/terminal.rs          the agent terminal: PTY exec, scrollback, attachments (D36)
+    src/lifecycle.rs         up/status/stop/down/exec/attach/logs commands
 app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/backend.ts         The only module that talks to the host (IPC today,
                              daemon HTTP for the future web console)
-  src-tauri/                 Tauri backend; uses agentd-spec, later a daemon client
+  src/lib/Terminal.svelte    xterm.js agent terminal (untrusted output; D38)
+  src-tauri/                 Tauri backend: a daemon client over the Unix socket;
+                             commands allowlisted in build.rs + capabilities (D37)
 images/proxy/Dockerfile      The proxy image (built locally, never pulled; D34)
+images/node-24/Dockerfile    base/node-24 with the agent CLIs (built locally; D39)
 testdata/                    Fixture repos (nextjs-sample, ...)
 docs/                        DECISIONS, this file
 ```
@@ -72,6 +79,21 @@ its stdin/stdout.
 
 Decisions: D29 (topology), D30 (secrets), D31 (CA), D32 (crypto), D33 (control
 and log), D34 (image).
+
+## Agent terminal (built, M3)
+
+```
+ xterm.js ─Channel/commands─▶ Tauri backend ─┐
+ agentd attach (CLI) ────────────────────────┼─ WS /v1/sessions/{id}/agent ─▶ daemon
+                                             ┘   one AgentTerm per session:
+                                                 256 KiB scrollback, fan-out, last resize wins
+                                                     │ docker exec -t (sh wrapper → agent.command)
+                                                     ▼
+                                                 sandbox: claude in /workspace, placeholders only
+```
+
+The agent starts on first attach and outlives every window. It stays exited
+until someone restarts it (D36).
 
 ## The spec pipeline (built)
 
@@ -123,7 +145,7 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
                                                     │ Docker Engine API
  ┌──────── per sandbox ───────────────────────────────────────────┐
  │  internal network (no route out)                               │
- │   sandbox container ── HTTP(S)_PROXY, DNS ──▶ proxy sidecar ───┼─▶ egress bridge ─▶ internet
+ │   sandbox container ── DNS, :80, :443 ──────▶ proxy sidecar ───┼─▶ egress bridge ─▶ internet
  │   /workspace (rw), protected paths (ro),       allowlist, logs,│
  │   agent.yaml (ro), placeholders only           secret swap,    │
  │                                                 port streams   │
@@ -164,6 +186,15 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
   against Docker, runc and gVisor: no real key in the sandbox, example.com and
   non-allowed DNS fail by every path, nothing but the proxy is reachable, real key
   arrives only at the bound host, never leaks elsewhere, private ranges, log.
+- `crates/agentd/tests/terminal.rs`: the agent terminal over the real socket
+  against the fake driver (lazy start, shared attach, replay, detach, exit and
+  restart, errors).
+- `crates/agentd/tests/agent.rs`: **M3 acceptance** against Docker, runc and
+  gVisor: a real PTY that follows resizes, agent writes in /workspace appear on
+  the host as the user, detach/reattach, exit/restart, and Claude Code starting
+  from base/node-24.
+- `scripts/test-vm/check-app.sh`: clippy and tests for the Tauri backend in a
+  throwaway Linux build container on the test VM.
 - `crates/agentd/tests/lifecycle.rs`: the M1 acceptance check through the real CLI
   and daemon processes, against the fake driver and (when reachable) Docker, plus
   the gVisor tier. `AGENTD_REQUIRE_DOCKER=1` / `AGENTD_REQUIRE_GVISOR=1` make

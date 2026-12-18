@@ -32,6 +32,7 @@ use tokio::sync::Mutex;
 
 use crate::egress::{self, SessionFiles};
 use crate::sandbox::{self, Desired, HostContext, NetPlan};
+use crate::terminal;
 
 pub struct Config {
     pub state_dir: PathBuf,
@@ -103,6 +104,7 @@ pub struct Daemon {
     sessions: Mutex<BTreeMap<String, Session>>,
     watcher: StdMutex<Option<notify::RecommendedWatcher>>,
     egress: egress::Controller,
+    terminals: terminal::Terminals,
 }
 
 /// Digest of a resolved spec, used to bind an approval to exactly what was shown.
@@ -158,6 +160,7 @@ impl Daemon {
             sessions: Mutex::new(sessions),
             watcher: StdMutex::new(None),
             egress,
+            terminals: terminal::Terminals::default(),
         }))
     }
 
@@ -338,6 +341,7 @@ impl Daemon {
     }
 
     fn forget(&self, id: &str) {
+        self.terminals.forget(id);
         let _ = std::fs::remove_dir_all(SessionFiles::new(&self.cfg.state_dir, id).dir);
         let _ = std::fs::remove_file(
             self.cfg
@@ -489,6 +493,32 @@ impl Daemon {
         sessions.remove(id);
         self.forget(id);
         Ok(true)
+    }
+
+    /// Attach to the session's agent terminal, starting the agent on first use.
+    pub async fn attach_agent(
+        &self,
+        id: &str,
+        size: Option<agentd_api::TermSize>,
+    ) -> Result<terminal::Attachment> {
+        let (driver, launch) = {
+            let sessions = self.sessions.lock().await;
+            let s = sessions
+                .get(id)
+                .ok_or_else(|| anyhow!("no session '{id}'"))?;
+            let agent = &s.record.applied.agent;
+            let launch = terminal::Launch {
+                command: agent.command.clone(),
+                env: agent
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                workdir: sandbox::WORKSPACE.into(),
+            };
+            (self.driver(&s.record.driver)?, launch)
+        };
+        self.terminals.attach(id, driver, launch, size).await
     }
 
     pub async fn exec(&self, id: &str, start: exec::Start) -> Result<ExecSession> {

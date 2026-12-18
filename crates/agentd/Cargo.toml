@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 agentd-api = { version = "0.1.0", path = "../api" }
+agentd-client = { version = "0.1.0", path = "../client" }
 agentd-driver = { version = "0.1.0", path = "../driver" }
 agentd-driver-docker = { version = "0.1.0", path = "../driver-docker" }
 agentd-driver-fake = { version = "0.1.0", path = "../driver-fake" }
@@ -23,7 +24,6 @@ bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.29.0"
 futures-util = "0.3.34"
-http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["client", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 libc = "0.2.191"

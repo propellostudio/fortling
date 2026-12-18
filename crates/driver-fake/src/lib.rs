@@ -50,6 +50,7 @@ struct Sandbox {
 struct State {
     sandboxes: BTreeMap<String, Sandbox>,
     calls: Vec<Call>,
+    exec_requests: Vec<(String, ExecRequest)>,
     next_id: u64,
 }
 
@@ -97,6 +98,11 @@ impl FakeDriver {
 
     pub fn calls(&self) -> Vec<Call> {
         self.state.lock().unwrap().calls.clone()
+    }
+
+    /// Every exec request, in order, with the sandbox name.
+    pub fn exec_requests(&self) -> Vec<(String, ExecRequest)> {
+        self.state.lock().unwrap().exec_requests.clone()
     }
 
     pub fn clear_calls(&self) {
@@ -319,13 +325,25 @@ impl SandboxDriver for FakeDriver {
 
     async fn exec(&self, name: &str, req: ExecRequest) -> Result<ExecSession> {
         self.record(Call::Exec(name.into(), req.cmd.clone()));
+        self.state
+            .lock()
+            .unwrap()
+            .exec_requests
+            .push((name.to_string(), req.clone()));
         let sb = self.with(name, |s| s.clone())?;
         if sb.info.state != SandboxState::Running {
             return Err(DriverError::Runtime(format!(
                 "sandbox '{name}' is not running"
             )));
         }
-        let args: Vec<&str> = req.cmd.iter().map(String::as_str).collect();
+        let mut args: Vec<&str> = req.cmd.iter().map(String::as_str).collect();
+        // `sh -c '<script ending in exec "$@">' NAME cmd...` (agentd's agent
+        // wrapper): run cmd.
+        if let ["sh", "-c", script, _name, ..] = args.as_slice()
+            && script.trim_end().ends_with(r#"exec "$@""#)
+        {
+            args.drain(..4);
+        }
         let control = Arc::new(FakeControl::default());
 
         // `cat` with no args: echo stdin back until EOF.
@@ -590,6 +608,7 @@ mod tests {
 
     fn spec(name: &str) -> SandboxSpec {
         SandboxSpec {
+            local_image: false,
             name: name.into(),
             image: "img".into(),
             isolation: Isolation::Container,

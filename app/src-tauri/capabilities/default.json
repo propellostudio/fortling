@@ -4,5 +4,15 @@
   "description": "IPC for the main UI webview only. Preview webviews (M4) get no capability: they load untrusted code from the sandbox.",
   "windows": ["main"],
   "webviews": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "allow-resolve-spec",
+    "allow-open-repo",
+    "allow-terminal-attach",
+    "allow-terminal-input",
+    "allow-terminal-resize",
+    "allow-terminal-restart",
+    "allow-terminal-detach"
+  ]
 }

@@ -9,6 +9,8 @@
 //! | POST   | /v1/sessions/{id}/stop        | → [`SessionStatus`]        |
 //! | POST   | /v1/sessions/{id}/down        | → 204                      |
 //! | GET    | /v1/sessions/{id}/exec        | WebSocket, see [`exec`]    |
+//! | GET    | /v1/sessions/{id}/agent       | WebSocket, see [`agent`]   |
+//! | GET    | /v1/sessions/{id}/log         | → `Vec<serde_json::Value>` (`?tail=N`) |
 //!
 //! Errors are a non-2xx status with an [`ErrorBody`].
 
@@ -177,6 +179,60 @@ pub mod exec {
     }
 }
 
+/// The agent terminal WebSocket protocol.
+///
+/// The daemon runs the spec's `agent.command` in a PTY inside the sandbox and
+/// keeps it running between attachments: closing a window does not stop the
+/// agent. It starts on the first attach (and again on [`agent::ClientMsg::Restart`]
+/// after it exits). Several clients may attach at once; they share the terminal.
+///
+/// 1. Client sends one text frame: [`agent::Attach`].
+/// 2. Server sends [`agent::ServerMsg::Attached`], then one binary frame with the
+///    recent output (the scrollback, possibly empty), then live output as binary
+///    frames. Text frames carry [`agent::ServerMsg`] events.
+/// 3. Client → server: binary frames are keyboard input; text frames are
+///    [`agent::ClientMsg`].
+///
+/// A client that falls too far behind is sent [`agent::ServerMsg::Error`] and
+/// closed; reattaching replays the scrollback.
+pub mod agent {
+    use super::*;
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct Attach {
+        pub size: Option<TermSize>,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum ClientMsg {
+        Resize(TermSize),
+        /// Start the agent again after it exited. Ignored while it runs.
+        Restart,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum ServerMsg {
+        Attached(AgentState),
+        /// The agent was (re)started.
+        Started(AgentState),
+        /// The agent process ended.
+        Exited {
+            code: Option<i64>,
+        },
+        Error(String),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AgentState {
+        pub command: Vec<String>,
+        pub running: bool,
+        /// Exit code of the last run, when it is not running.
+        pub exit_code: Option<i64>,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +263,26 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&exec::ServerMsg::Exit(Some(3))).unwrap(),
             r#"{"exit":3}"#
+        );
+    }
+
+    #[test]
+    fn agent_messages_are_tagged() {
+        assert_eq!(
+            serde_json::to_string(&agent::ClientMsg::Restart).unwrap(),
+            r#""restart""#
+        );
+        assert_eq!(
+            serde_json::to_string(&agent::ServerMsg::Exited { code: Some(0) }).unwrap(),
+            r#"{"exited":{"code":0}}"#
+        );
+        let a: agent::Attach = serde_json::from_str(r#"{"size":{"cols":100,"rows":30}}"#).unwrap();
+        assert_eq!(
+            a.size,
+            Some(TermSize {
+                cols: 100,
+                rows: 30
+            })
         );
     }
 }

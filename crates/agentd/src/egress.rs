@@ -345,7 +345,7 @@ impl Controller {
         match hello {
             Some((p, _)) if p == PROTOCOL => {}
             Some((p, v)) => bail!(
-                "the egress proxy image speaks protocol {p} (version {v}); this agentd needs {PROTOCOL}: rebuild it with scripts/build-proxy-image.sh"
+                "the egress proxy image speaks protocol {p} (version {v}); this agentd needs {PROTOCOL}: rebuild it with scripts/build-images.sh"
             ),
             None => bail!("the egress proxy closed its control stream"),
         }

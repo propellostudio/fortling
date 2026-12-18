@@ -98,7 +98,7 @@ impl DockerDriver {
             .contains_key(GVISOR_RUNTIME))
     }
 
-    async fn ensure_image(&self, image: &str) -> Result<()> {
+    async fn ensure_image(&self, image: &str, local: bool) -> Result<()> {
         if self
             .docker
             .inspect_image(
@@ -109,6 +109,11 @@ impl DockerDriver {
             .is_ok()
         {
             return Ok(());
+        }
+        if local {
+            return Err(DriverError::Unavailable(format!(
+                "image '{image}' is built locally and is not in the Docker engine yet; build it with scripts/build-images.sh"
+            )));
         }
         tracing::info!(image, "pulling image");
         let opts = CreateImageOptions {
@@ -513,7 +518,7 @@ impl DockerDriver {
             .is_err()
         {
             return Err(DriverError::Unavailable(format!(
-                "egress proxy image '{}' is not present in the Docker engine; build it with scripts/build-proxy-image.sh",
+                "egress proxy image '{}' is not present in the Docker engine; build it with scripts/build-images.sh",
                 p.image
             )));
         }
@@ -579,7 +584,7 @@ impl SandboxDriver for DockerDriver {
                 reason: "the Docker engine has no 'runsc' runtime registered".into(),
             });
         }
-        self.ensure_image(&spec.image).await?;
+        self.ensure_image(&spec.image, spec.local_image).await?;
         let proxy_ip = match &spec.network {
             NetworkSpec::None => None,
             NetworkSpec::Proxied(p) => match self.create_proxied(spec, p).await {
@@ -766,13 +771,31 @@ impl SandboxDriver for DockerDriver {
                 }
             })
             .boxed();
+        let control = Arc::new(DockerExec {
+            docker: self.docker.clone(),
+            id: created.id,
+            size: std::sync::Mutex::new(req.size),
+        });
+        // `console_size` at creation is not honoured by every runtime (gVisor
+        // starts the PTY at 0x0), so resize once the process runs, as the Docker
+        // CLI does. The later tries cover a console that is not ready yet; each
+        // applies the latest size, so they never undo a resize made meanwhile.
+        if req.tty && req.size.is_some() {
+            let c = control.clone();
+            tokio::spawn(async move {
+                for delay_ms in [0, 100, 500] {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    let latest = *c.size.lock().unwrap();
+                    if let Some(size) = latest {
+                        let _ = c.apply_size(size).await;
+                    }
+                }
+            });
+        }
         Ok(ExecSession {
             stdin: input,
             output,
-            control: Arc::new(DockerExec {
-                docker: self.docker.clone(),
-                id: created.id,
-            }),
+            control,
         })
     }
 
@@ -823,11 +846,12 @@ impl SandboxDriver for DockerDriver {
 struct DockerExec {
     docker: Docker,
     id: String,
+    /// The size last asked for.
+    size: std::sync::Mutex<Option<TermSize>>,
 }
 
-#[async_trait]
-impl ExecControl for DockerExec {
-    async fn resize(&self, size: TermSize) -> Result<()> {
+impl DockerExec {
+    async fn apply_size(&self, size: TermSize) -> Result<()> {
         let opts = ResizeExecOptions {
             h: size.rows as i32,
             w: size.cols as i32,
@@ -836,6 +860,14 @@ impl ExecControl for DockerExec {
             .resize_exec(&self.id, opts)
             .await
             .map_err(map_err)
+    }
+}
+
+#[async_trait]
+impl ExecControl for DockerExec {
+    async fn resize(&self, size: TermSize) -> Result<()> {
+        *self.size.lock().unwrap() = Some(size);
+        self.apply_size(size).await
     }
 
     async fn exit_code(&self) -> Result<Option<i64>> {
@@ -900,6 +932,7 @@ mod tests {
 
     fn spec() -> SandboxSpec {
         SandboxSpec {
+            local_image: false,
             name: "agentd-x".into(),
             image: "node:24-bookworm-slim".into(),
             isolation: Isolation::Container,

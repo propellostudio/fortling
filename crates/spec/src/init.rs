@@ -52,6 +52,8 @@ pub struct AgentProfile {
     pub api_host: &'static str,
     pub secret_env: &'static str,
     pub keychain: &'static str,
+    /// Comment written above the secret: how to obtain and store it.
+    pub secret_hint: &'static str,
     /// Plain env vars that keep the agent from phoning home beyond its API.
     pub env: &'static [(&'static str, &'static str)],
 }
@@ -61,8 +63,11 @@ pub const AGENTS: &[AgentProfile] = &[
         name: "claude-code",
         command: "claude",
         api_host: "api.anthropic.com",
-        secret_env: "ANTHROPIC_API_KEY",
-        keychain: "keychain://agentd/anthropic-api-key",
+        // Subscription login: a long-lived token from `claude setup-token`, run
+        // on the host. The sandbox never logs in interactively.
+        secret_env: "CLAUDE_CODE_OAUTH_TOKEN",
+        keychain: "keychain://agentd/claude-oauth-token",
+        secret_hint: "# Claude subscription: run `claude setup-token` on this machine (not in the\n  # sandbox), then `agentd secrets set keychain://agentd/claude-oauth-token`.\n  # For an API key instead, use ANTHROPIC_API_KEY from keychain://agentd/anthropic-api-key.",
         env: &[("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")],
     },
     AgentProfile {
@@ -71,6 +76,7 @@ pub const AGENTS: &[AgentProfile] = &[
         api_host: "api.openai.com",
         secret_env: "OPENAI_API_KEY",
         keychain: "keychain://agentd/openai-api-key",
+        secret_hint: "# Store it with `agentd secrets set keychain://agentd/openai-api-key`.",
         env: &[],
     },
     AgentProfile {
@@ -79,6 +85,7 @@ pub const AGENTS: &[AgentProfile] = &[
         api_host: "generativelanguage.googleapis.com",
         secret_env: "GEMINI_API_KEY",
         keychain: "keychain://agentd/gemini-api-key",
+        secret_hint: "# Store it with `agentd secrets set keychain://agentd/gemini-api-key`.",
         env: &[],
     },
     AgentProfile {
@@ -87,6 +94,7 @@ pub const AGENTS: &[AgentProfile] = &[
         api_host: "api.anthropic.com",
         secret_env: "ANTHROPIC_API_KEY",
         keychain: "keychain://agentd/anthropic-api-key",
+        secret_hint: "# Store it with `agentd secrets set keychain://agentd/anthropic-api-key`.",
         env: &[],
     },
 ];
@@ -240,6 +248,7 @@ network:
     allow:
 {allow}
 secrets:
+  {hint}
   {secret}:
     from: {keychain}   # a reference; the value never enters the sandbox
     hosts: [{api_host}]
@@ -256,6 +265,7 @@ profiles:
         command = agent.command,
         image = primary.image(),
         secret = agent.secret_env,
+        hint = agent.secret_hint,
         keychain = agent.keychain,
         api_host = agent.api_host,
     )
@@ -297,7 +307,7 @@ mod tests {
         );
         assert_eq!(spec.agent.env["NEXT_TELEMETRY_DISABLED"], "1");
         assert_eq!(
-            spec.secrets["ANTHROPIC_API_KEY"].hosts,
+            spec.secrets["CLAUDE_CODE_OAUTH_TOKEN"].hosts,
             ["api.anthropic.com"]
         );
         assert!(text.contains("Detected: Node.js, Next.js."));

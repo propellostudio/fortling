@@ -1,4 +1,9 @@
-//! CLI side of the daemon API: HTTP/JSON and WebSocket over the Unix socket.
+//! Client side of the daemon API: HTTP/JSON and WebSocket over the Unix socket.
+//! Shared by the `agentd` CLI and the desktop app.
+
+pub mod paths;
+
+pub use hyper::{Method, StatusCode};
 
 use std::path::{Path, PathBuf};
 
@@ -6,7 +11,7 @@ use agentd_api::ErrorBody;
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::{Method, Request, StatusCode};
+use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use serde::de::DeserializeOwned;

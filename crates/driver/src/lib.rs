@@ -141,6 +141,10 @@ pub struct SandboxSpec {
     pub name: String,
     /// Image reference understood by the driver.
     pub image: String,
+    /// The image is built on this machine (agentd's catalog): never pull it, since
+    /// a registry name could be squatted. Missing means "build it".
+    #[serde(default)]
+    pub local_image: bool,
     pub isolation: Isolation,
     pub resources: Resources,
     pub mounts: Vec<Mount>,

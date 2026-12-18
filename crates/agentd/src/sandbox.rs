@@ -25,25 +25,56 @@ pub const LABEL_SPEC_PATH: &str = "dev.agentd.spec-path";
 const PIDS_LIMIT: u32 = 4096;
 const SCRATCH_BYTES: u64 = 1 << 30;
 
-/// Map catalog names to images. M5 replaces these with locally built images that
-/// include the agent CLIs; until then they are the upstream language images.
-pub fn resolve_image(name: &str) -> (String, Option<String>) {
+/// A catalog image: agentd builds it locally (scripts/build-images.sh) and never
+/// pulls it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageRef {
+    pub reference: String,
+    pub local: bool,
+}
+
+/// Catalog images built from `images/<name>/` and tagged with this version.
+pub const LOCAL_CATALOG: &[&str] = &["node-24"];
+
+/// Map `base/<name>` catalog names to images. Catalog images with the agent
+/// CLIs preinstalled are built locally; the others are the plain upstream
+/// language images until M5 adds them. Anything else is used as given.
+pub fn resolve_image(name: &str) -> (ImageRef, Option<String>) {
+    let version = env!("CARGO_PKG_VERSION");
+    if let Some(base) = name.strip_prefix("base/")
+        && LOCAL_CATALOG.contains(&base)
+    {
+        return (
+            ImageRef {
+                reference: format!("agentd-{base}:{version}"),
+                local: true,
+            },
+            None,
+        );
+    }
     let upstream = match name {
-        "base/node-24" => "docker.io/library/node:24-bookworm-slim",
         "base/python-3.13" => "docker.io/library/python:3.13-slim-bookworm",
         "base/go-1.25" => "docker.io/library/golang:1.25-bookworm",
-        other if other.starts_with("base/") => {
+        other => {
+            let warning = other
+                .starts_with("base/")
+                .then(|| format!("'{other}' is not in the image catalog"));
             return (
-                other.to_string(),
-                Some(format!("'{other}' is not in the image catalog")),
+                ImageRef {
+                    reference: other.to_string(),
+                    local: false,
+                },
+                warning,
             );
         }
-        other => return (other.to_string(), None),
     };
     (
-        upstream.to_string(),
+        ImageRef {
+            reference: upstream.to_string(),
+            local: false,
+        },
         Some(format!(
-            "{name} is the plain upstream image until the catalog lands (M5): agent CLIs are not installed"
+            "{name} is the plain upstream image until the catalog adds it (M5): agent CLIs are not installed"
         )),
     )
 }
@@ -242,7 +273,8 @@ pub fn build(
 
     let mut sandbox = SandboxSpec {
         name: session.into(),
-        image,
+        image: image.reference,
+        local_image: image.local,
         isolation,
         resources: Resources {
             cpus: spec.runtime.resources.cpus,
@@ -403,6 +435,27 @@ fn check_allowed(path: &Path, host: &HostContext) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_images_are_local_and_never_pulled() {
+        let (img, warning) = resolve_image("base/node-24");
+        assert_eq!(
+            img,
+            ImageRef {
+                reference: format!("agentd-node-24:{}", env!("CARGO_PKG_VERSION")),
+                local: true,
+            }
+        );
+        assert!(warning.is_none());
+        let (img, warning) = resolve_image("base/python-3.13");
+        assert!(!img.local && img.reference.starts_with("docker.io/library/python:"));
+        assert!(warning.unwrap().contains("agent CLIs are not installed"));
+        let (img, warning) = resolve_image("ghcr.io/me/img:1");
+        assert_eq!(img.reference, "ghcr.io/me/img:1");
+        assert!(!img.local && warning.is_none());
+        let (_, warning) = resolve_image("base/nope");
+        assert!(warning.unwrap().contains("not in the image catalog"));
+    }
     use std::fs;
 
     struct Repo {

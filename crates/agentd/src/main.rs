@@ -104,6 +104,12 @@ enum Command {
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         cmd: Vec<String>,
     },
+    /// Open this repo's agent terminal (starts the agent on first use). Ctrl-]
+    /// detaches; the agent keeps running.
+    Attach {
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+    },
     /// Show this repo's session log (egress requests, blocked and allowed).
     Logs {
         #[arg(long, short)]
@@ -224,6 +230,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             rt.shutdown_background();
             let code = code?;
             Ok(ExitCode::from(code.clamp(0, 255) as u8))
+        }
+        Command::Attach { file } => {
+            let path = spec_path(file.as_deref())?;
+            let rt = rt()?;
+            let r = rt.block_on(lifecycle::attach(&path));
+            // stdin is read on a blocking thread that only returns on input.
+            rt.shutdown_background();
+            r.map(|_| ExitCode::SUCCESS)
         }
         Command::Logs { file, tail, json } => {
             let path = spec_path(file.as_deref())?;

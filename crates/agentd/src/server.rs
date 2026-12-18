@@ -4,7 +4,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
 
-use agentd_api::{ErrorBody, UpRequest, Version, exec};
+use agentd_api::{ErrorBody, UpRequest, Version, agent, exec};
 use agentd_driver::ExecOutput;
 use anyhow::{Context, Result, bail};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -40,6 +40,7 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/sessions/{id}/stop", post(stop))
         .route("/v1/sessions/{id}/down", post(down))
         .route("/v1/sessions/{id}/exec", get(exec_ws))
+        .route("/v1/sessions/{id}/agent", get(agent_ws))
         .route("/v1/sessions/{id}/log", get(log))
         .with_state(daemon)
 }
@@ -192,6 +193,92 @@ async fn run_exec(d: Arc<Daemon>, id: String, socket: WebSocket) -> Result<()> {
     tx.send(send_msg(exec::ServerMsg::Exit(code))).await?;
     let _ = tx.close().await;
     Ok(())
+}
+
+async fn agent_ws(
+    State(d): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| async move {
+        if let Err(e) = run_agent(d, id, socket).await {
+            tracing::debug!("agent terminal connection ended: {e:#}");
+        }
+    })
+}
+
+fn agent_msg(m: &agent::ServerMsg) -> Message {
+    Message::Text(serde_json::to_string(m).expect("serializes").into())
+}
+
+async fn run_agent(d: Arc<Daemon>, id: String, socket: WebSocket) -> Result<()> {
+    use crate::terminal::Event;
+    use tokio::sync::broadcast::error::RecvError;
+
+    let (mut tx, mut rx) = socket.split();
+    let attach: agent::Attach = match rx.next().await {
+        Some(Ok(Message::Text(t))) => serde_json::from_str(&t).context("bad attach message")?,
+        _ => bail!("expected an attach message"),
+    };
+    let a = match d.attach_agent(&id, attach.size).await {
+        Ok(a) => a,
+        Err(e) => {
+            tx.send(agent_msg(&agent::ServerMsg::Error(format!("{e:#}"))))
+                .await?;
+            let _ = tx.close().await;
+            return Ok(());
+        }
+    };
+    tx.send(agent_msg(&agent::ServerMsg::Attached(a.state)))
+        .await?;
+    tx.send(Message::Binary(a.scrollback.into())).await?;
+
+    let term = a.term.clone();
+    let mut input = tokio::spawn(async move {
+        while let Some(Ok(msg)) = rx.next().await {
+            match msg {
+                Message::Binary(b) => term.input(&b).await,
+                Message::Text(t) => match serde_json::from_str::<agent::ClientMsg>(&t) {
+                    Ok(agent::ClientMsg::Resize(size)) => term.resize(size).await,
+                    Ok(agent::ClientMsg::Restart) => {
+                        if let Err(e) = term.restart().await {
+                            tracing::warn!("restarting the agent: {e:#}");
+                        }
+                    }
+                    Err(_) => {}
+                },
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    });
+
+    let mut events = a.events;
+    let result = loop {
+        tokio::select! {
+            ev = events.recv() => {
+                let msg = match ev {
+                    Ok(Event::Output(b)) => Message::Binary(b),
+                    Ok(Event::Msg(m)) => agent_msg(&m),
+                    Err(RecvError::Lagged(_)) => {
+                        let _ = tx.send(agent_msg(&agent::ServerMsg::Error(
+                            "terminal output fell behind; reattach to resync".into(),
+                        ))).await;
+                        break Ok(());
+                    }
+                    Err(RecvError::Closed) => break Ok(()),
+                };
+                if tx.send(msg).await.is_err() {
+                    break Ok(());
+                }
+            }
+            // The client went away.
+            _ = &mut input => break Ok(()),
+        }
+    };
+    input.abort();
+    let _ = tx.close().await;
+    result
 }
 
 /// Bind the API socket safely:

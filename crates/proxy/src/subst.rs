@@ -260,6 +260,28 @@ mod tests {
     }
 
     #[test]
+    fn claude_subscription_bearer_token() {
+        // What Claude Code sends with CLAUDE_CODE_OAUTH_TOKEN (checked against the
+        // real CLI): `Authorization: Bearer <token>` on /v1/messages.
+        let t = secret(
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "agp_placeholder_0123456789abcdef0123456789abcdef",
+            "sk-ant-oat01-REAL",
+            H,
+        );
+        let mut h = HeaderMap::new();
+        h.insert(
+            AUTHORIZATION,
+            "Bearer agp_placeholder_0123456789abcdef0123456789abcdef"
+                .parse()
+                .unwrap(),
+        );
+        let used = request_headers(&mut h, &[&t]).unwrap();
+        assert_eq!(used, ["CLAUDE_CODE_OAUTH_TOKEN"]);
+        assert_eq!(h[AUTHORIZATION], "Bearer sk-ant-oat01-REAL");
+    }
+
+    #[test]
     fn headers_off_means_untouched() {
         let k = secret(
             "K",

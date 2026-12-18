@@ -94,8 +94,9 @@ weaker; it exists for CI and tests. The macOS Keychain backend comes
 first, and Linux Secret Service sits behind the same trait.
 
 Agent auth: both `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` go
-through the placeholder broker, API key first. No interactive OAuth inside the
-sandbox.
+through the placeholder broker. No interactive OAuth inside the sandbox.
+**Changed in M3** (2026-12-18): subscription login
+(`CLAUDE_CODE_OAUTH_TOKEN`) comes first. See D40.
 
 ## D10. Secret substitution: headers by default
 
@@ -432,7 +433,7 @@ sandbox's definition, not a later mutation.
 ## D34. The proxy image is built locally and never pulled
 
 `agentd-proxy:<version>` is built from this repository by
-`scripts/build-proxy-image.sh`: Rust stage, then distroless `cc-debian12:nonroot`.
+`scripts/build-images.sh`: Rust stage, then distroless `cc-debian12:nonroot`.
 The Docker driver refuses to pull it, because a registry name could be squatted.
 A missing image fails `agentd up` with the build command. M5's image catalog will
 build it alongside the base images. Base images are referenced by tag for now;
@@ -444,3 +445,101 @@ RustSec advisories (`time` < 0.3.47 via rcgen/x509-parser; `quick-xml` < 0.41 vi
 Tauri's `plist`) needed releases that require Rust 1.88. The MSRV-aware resolver
 held them back at `rust-version = 1.85`. We now declare 1.88; CI builds on
 stable.
+
+## M3 decisions
+
+## D36. The agent terminal lives in the daemon
+
+The daemon runs `agent.command` in a PTY in the sandbox (`docker exec` with a
+TTY, in `/workspace`, with `agent.env`, `TERM=xterm-256color` and
+`COLORTERM=truecolor`), and clients attach to it over
+`GET /v1/sessions/{id}/agent` (WebSocket; protocol in `agentd_api::agent`).
+
+- **Lifetime:** it starts on the first attach, not on `agentd up`. Closing a
+  window or `agentd attach` (Ctrl-]) only detaches; the agent keeps working. When
+  it exits it stays exited until a client asks for a restart (Enter in the
+  terminal, or the Restart button), so a crash loop cannot run unattended.
+- **Sharing:** several clients may attach at once and see the same output. Input
+  from any of them goes to the agent. The last resize wins.
+- **Replay:** the last 256 KiB of output is kept in memory and replayed to clients
+  that attach later. A client that falls more than 1024 chunks behind is told and
+  dropped; reattaching replays.
+- **One agent per session:** a daemon restart loses the connection to a running
+  agent (Docker cannot reattach to an exec). The agent runs under a small `sh`
+  wrapper that records its pid in the sandbox's tmpfs `/tmp`, and the next start
+  stops the previous one (HUP, then KILL), so two agents never edit the same
+  workspace. The agent can rewrite that file, but it can only signal its own
+  processes with it.
+- **Sessions:** `agentd down` forgets the terminal. Stopping or recreating the
+  sandbox ends the agent like any process, and clients see it exit.
+
+## D37. Desktop app ↔ daemon: the same Unix socket, no port
+
+The Tauri backend is a thin client of the daemon's socket through the new
+`agentd-client` crate (shared with the CLI). Nothing listens on TCP, and the
+webview's CSP still allows only `ipc:`. Terminal output reaches the webview over
+a Tauri `Channel`; input, resize, restart and detach are commands.
+
+Every command is declared in `build.rs` (Tauri's app manifest), so a command is
+denied unless a capability grants it. `capabilities/default.json` grants them
+and `dialog:allow-open` (the folder picker) to the main webview only. Preview
+webviews (M4) get no capability. Widening changes are shown in the app for
+approval; the app passes back the daemon's digest exactly as `agentd up` does.
+
+## D38. Terminal content is untrusted
+
+Everything the terminal shows comes from the sandbox. xterm.js renders it as text
+(no HTML), and we configure it so that the stream cannot act outside the
+terminal:
+
+- links (OSC 8 or detected URLs) do nothing on click;
+- no clipboard addon, so OSC 52 cannot write the clipboard;
+- window-manipulation reports stay off (xterm's default);
+- the proposed API is off.
+
+Copy and paste are user actions only. On macOS that is Cmd+C/Cmd+V through the
+Edit menu. On Linux it is Ctrl+Shift+C/V, because Ctrl+C belongs to the agent.
+
+## D39. `base/node-24`: a local image with the agent CLIs
+
+`images/node-24` is `node:24-bookworm-slim` plus git, ripgrep, curl and the
+common agent CLIs (Claude Code, Codex, Gemini CLI, OpenCode), installed globally
+from npm. It is built by `scripts/build-images.sh` as `agentd-node-24:<version>`.
+Like the proxy, it is never pulled (`SandboxSpec.local_image`), and a missing
+image fails `agentd up` with the build command.
+
+- **Updates:** the CLIs are root-owned and cannot update themselves
+  (`DISABLE_AUTOUPDATER=1`); rebuild the image instead.
+- **Versions:** the npm versions are whatever is current at build time. Pin them
+  with `--build-arg AGENT_CLIS="pkg@x.y.z ..."`. Pinning by default, and
+  `base/python-3.13` and `base/go-1.25` with the CLIs, come with M5's catalog.
+- **Size:** about 2 GB.
+
+## D40. Claude subscription login first
+
+`agentd init` now writes `CLAUDE_CODE_OAUTH_TOKEN` from
+`keychain://agentd/claude-oauth-token`, bound to `api.anthropic.com`. The token
+comes from `claude setup-token`, run on the host. The API-key form is a comment
+in the template.
+
+Checked against the real CLI with a placeholder value: Claude Code accepts a
+placeholder token, treats it as a subscription token (`oauth-2025-04-20` beta)
+and sends `Authorization: Bearer <placeholder>` to `/v1/messages`, which the
+proxy's header substitution covers. With
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` it contacts nothing else. Without
+`api.anthropic.com` allowed, Claude Code exits at startup ("Unable to connect to
+Anthropic services").
+
+## D41. Terminal size under gVisor
+
+runsc ignores the console size given when an exec is created (the PTY starts at
+0x0). The Docker driver therefore resizes right after starting a TTY exec, and
+again at 100 ms and 500 ms, each time applying the latest requested size so
+that a resize made meanwhile is never undone. The Docker CLI does the same.
+
+## M3 known limits
+
+- `HOME` is a tmpfs, so Claude Code's first-run screens (theme, trusting the
+  folder) come back for each new sandbox. M5's caches will persist agent state.
+- The replay is raw output. A full-screen agent redraws on its next update or
+  resize, so a reattach can briefly show stale frames.

@@ -18,7 +18,7 @@
 //! reaches it, with a certificate from a test CA the proxies are told to trust
 //! (`AGENTD_TEST_UPSTREAM_CA_FILE`). Runs once per isolation tier.
 //!
-//! Needs a Docker engine and the proxy image (scripts/build-proxy-image.sh);
+//! Needs a Docker engine and the proxy image (scripts/build-images.sh);
 //! `AGENTD_REQUIRE_DOCKER=1` turns a skip into a failure.
 
 mod common;
@@ -540,7 +540,7 @@ fn ready() -> bool {
     if !ok {
         assert!(
             std::env::var("AGENTD_REQUIRE_DOCKER").as_deref() != Ok("1"),
-            "AGENTD_REQUIRE_DOCKER=1 but the proxy image {image} is missing: run scripts/build-proxy-image.sh"
+            "AGENTD_REQUIRE_DOCKER=1 but the proxy image {image} is missing: run scripts/build-images.sh"
         );
         eprintln!("SKIPPED M2 security suite: proxy image {image} missing");
     }

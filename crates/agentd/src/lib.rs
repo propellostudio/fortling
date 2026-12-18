@@ -1,12 +1,11 @@
 //! agentd: the daemon and the client side of its API. The binary in `main.rs`
 //! is the CLI; this library is shared with the tests.
 
-pub mod client;
 pub mod daemon;
 pub mod egress;
-pub mod paths;
 pub mod sandbox;
 pub mod server;
+pub mod terminal;
 
 use std::sync::Arc;
 
@@ -26,3 +25,6 @@ pub fn default_registry() -> anyhow::Result<Registry> {
     }
     Ok(r)
 }
+
+pub use agentd_client as client;
+pub use agentd_client::paths;

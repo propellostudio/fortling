@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agentd::client::{Client, Reply, error_from};
 use agentd::daemon::{Config, Daemon, describe_changes, human_bytes};
-use agentd_api::{NeedsApproval, Phase, SessionStatus, TermSize, UpRequest, UpResponse, exec};
+use agentd_api::{
+    NeedsApproval, Phase, SessionStatus, TermSize, UpRequest, UpResponse, agent, exec,
+};
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use hyper::{Method, StatusCode};
@@ -446,4 +448,124 @@ pub async fn exec(spec_path: &Path, cmd: Vec<String>, tty: bool, stdin: bool) ->
     }
     input.abort();
     code.context("exec ended without an exit code")
+}
+
+/// Detach key for `agentd attach` (Ctrl-]), as in telnet.
+pub const DETACH_KEY: u8 = 0x1d;
+
+/// `agentd attach`: share the agent's terminal until Ctrl-] (or stdin EOF when
+/// not a terminal). The agent keeps running after we detach.
+pub async fn attach(spec_path: &Path) -> Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let id = agentd_api::session_id(spec_path);
+    let ws = client()?
+        .websocket(&format!("/v1/sessions/{id}/agent"))
+        .await?;
+    let (mut tx, mut rx) = ws.split();
+    let tty = std::io::stdin().is_terminal();
+    let attach = agent::Attach {
+        size: if tty { term_size() } else { None },
+    };
+    tx.send(Message::Text(serde_json::to_string(&attach)?.into()))
+        .await?;
+
+    // The first reply says whether attaching worked.
+    let running = Arc::new(AtomicBool::new(false));
+    match rx.next().await {
+        Some(Ok(Message::Text(t))) => match serde_json::from_str::<agent::ServerMsg>(&t)? {
+            agent::ServerMsg::Attached(s) => {
+                running.store(s.running, Ordering::SeqCst);
+                if tty {
+                    eprint!("[attached to {id}; Ctrl-] detaches, the agent keeps running]\r\n");
+                }
+            }
+            agent::ServerMsg::Error(e) => bail!("{e}"),
+            other => bail!("unexpected reply from the daemon: {other:?}"),
+        },
+        _ => bail!("the daemon closed the agent terminal"),
+    }
+    let _raw = if tty { Some(RawMode::enable()?) } else { None };
+
+    let input_running = running.clone();
+    let input = tokio::spawn(async move {
+        let mut buf = vec![0u8; 8192];
+        let mut stdin = tokio::io::stdin();
+        #[cfg(unix)]
+        let mut winch =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).ok();
+        loop {
+            #[cfg(unix)]
+            let resized = async {
+                match winch.as_mut() {
+                    Some(w) => w.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                n = stdin.read(&mut buf) => {
+                    let n = match n { Ok(0) | Err(_) => return, Ok(n) => n };
+                    let data = &buf[..n];
+                    if tty && let Some(i) = data.iter().position(|&b| b == DETACH_KEY) {
+                        if i > 0 {
+                            let _ = tx.send(Message::Binary(data[..i].to_vec().into())).await;
+                        }
+                        return;
+                    }
+                    let msg = if !input_running.load(Ordering::SeqCst) {
+                        if !data.contains(&b'\r') && !data.contains(&b'\n') { continue; }
+                        Message::Text(serde_json::to_string(&agent::ClientMsg::Restart).unwrap().into())
+                    } else {
+                        Message::Binary(data.to_vec().into())
+                    };
+                    if tx.send(msg).await.is_err() { return; }
+                }
+                _ = resized => {
+                    if let Some(size) = term_size() {
+                        let m = serde_json::to_string(&agent::ClientMsg::Resize(size)).unwrap();
+                        if tx.send(Message::Text(m.into())).await.is_err() { return; }
+                    }
+                }
+            }
+        }
+    });
+
+    let mut stdout = std::io::stdout();
+    let output = async {
+        while let Some(msg) = rx.next().await {
+            match msg.context("agent terminal connection")? {
+                Message::Binary(b) => {
+                    stdout.write_all(&b)?;
+                    stdout.flush()?;
+                }
+                Message::Text(t) => match serde_json::from_str::<agent::ServerMsg>(&t)? {
+                    agent::ServerMsg::Started(_) => running.store(true, Ordering::SeqCst),
+                    agent::ServerMsg::Exited { .. } => {
+                        running.store(false, Ordering::SeqCst);
+                        if tty {
+                            stdout.write_all(b"[Enter restarts the agent; Ctrl-] detaches]\r\n")?;
+                            stdout.flush()?;
+                        }
+                    }
+                    agent::ServerMsg::Error(e) => bail!("{e}"),
+                    agent::ServerMsg::Attached(_) => {}
+                },
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    let mut input = input;
+    let result = tokio::select! {
+        r = output => r,
+        _ = &mut input => Ok(()),
+    };
+    input.abort();
+    drop(_raw);
+    if tty && result.is_ok() {
+        eprintln!("\n[detached from {id}; `agentd attach` reconnects]");
+    }
+    result
 }
