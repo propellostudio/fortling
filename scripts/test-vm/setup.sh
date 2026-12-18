@@ -23,7 +23,7 @@ fi
 echo "==> packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q build-essential curl ca-certificates git pkg-config wget
+apt-get install -y -q build-essential curl ca-certificates git pkg-config wget bzip2
 
 echo "==> Docker Engine"
 if ! command -v docker >/dev/null; then
@@ -56,21 +56,30 @@ systemctl reload ssh
 echo "==> Rust (for agent)"
 sudo -u agent -H bash -c 'command -v ~/.cargo/bin/cargo >/dev/null || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'
 
+echo "==> pre-pull test image"
+docker pull -q node:24-bookworm-slim
+
 echo "==> gVisor (runsc)"
 # Non-fatal: everything else is usable without it, and you can log in to
 # diagnose. The gVisor tests fail (not skip) until this succeeds.
 install_gvisor() {
+  # Since late 2026 a release is one archive: runsc, containerd-shim-runsc-v1,
+  # and a gvisor-bin/ directory of sidecars (including the Sentry) that runsc
+  # requires next to itself. Extracting into /usr/local/bin gives that layout.
   local arch url tmp
   arch=$(uname -m)
   url="https://storage.googleapis.com/gvisor/releases/release/latest/${arch}"
   tmp=$(mktemp -d)
-  echo "    downloading $url/runsc"
-  wget --no-verbose -O "$tmp/runsc" "$url/runsc" &&
-    wget --no-verbose -O "$tmp/runsc.sha512" "$url/runsc.sha512" &&
-    (cd "$tmp" && sha512sum -c runsc.sha512) &&
-    install -m 0755 "$tmp/runsc" /usr/local/bin/runsc &&
+  echo "    downloading $url/gvisor.tar.bz2"
+  wget --no-verbose -O "$tmp/gvisor.tar.bz2" "$url/gvisor.tar.bz2" &&
+    wget --no-verbose -O "$tmp/gvisor.tar.bz2.sha512" "$url/gvisor.tar.bz2.sha512" &&
+    (cd "$tmp" && sha512sum -c gvisor.tar.bz2.sha512) &&
+    rm -rf /usr/local/bin/gvisor-bin &&
+    tar -C /usr/local/bin --no-same-owner -xjf "$tmp/gvisor.tar.bz2" &&
     /usr/local/bin/runsc install &&
-    systemctl restart docker
+    systemctl restart docker &&
+    echo "    smoke test: a container under runsc" &&
+    docker run --rm --runtime=runsc node:24-bookworm-slim sh -c 'dmesg | head -1'
   local rc=$?
   rm -rf "$tmp"
   return $rc
@@ -80,9 +89,6 @@ if install_gvisor; then
 else
   GVISOR="FAILED (see the messages above; re-run this script to retry)"
 fi
-
-echo "==> pre-pull test image"
-docker pull -q node:24-bookworm-slim
 
 echo
 echo "Done. gVisor: ${GVISOR}"

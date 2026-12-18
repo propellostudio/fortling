@@ -48,9 +48,10 @@ jobs:
         run: |
           set -euo pipefail
           URL=https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)
-          wget -q "$URL/runsc" "$URL/runsc.sha512"
-          sha512sum -c runsc.sha512
-          chmod a+rx runsc && sudo mv runsc /usr/local/bin/
+          wget -q "$URL/gvisor.tar.bz2" "$URL/gvisor.tar.bz2.sha512"
+          sha512sum -c gvisor.tar.bz2.sha512
+          # runsc needs its gvisor-bin/ sidecars next to it.
+          sudo tar -C /usr/local/bin --no-same-owner -xjf gvisor.tar.bz2
           sudo /usr/local/bin/runsc install
           sudo systemctl reload docker
           docker info --format '{{json .Runtimes}}'
