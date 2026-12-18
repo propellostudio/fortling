@@ -361,6 +361,10 @@ fn gvisor_tier_docker() {
         &repo,
         "version: 1\npreset: strict\nruntime: { driver: docker }\n",
     );
+    let _cleanup = DownOnDrop {
+        d: &d,
+        repo: repo.clone(),
+    };
     if !caps.isolation.contains(&agentd_driver::Isolation::Gvisor) {
         assert!(
             !require_gvisor(),
@@ -375,9 +379,21 @@ fn gvisor_tier_docker() {
     }
     d.ok(&["up", "--yes"], &repo);
     assert_eq!(d.status(&repo).isolation, "gvisor");
-    // gVisor's kernel identifies itself in dmesg.
-    let dmesg = d.ok(&["exec", "--", "dmesg"], &repo);
-    assert!(dmesg.contains("gVisor"), "{dmesg}");
+    // gVisor runs its own kernel: the sandbox must not see the host's. (dmesg
+    // would say "Starting gVisor", but the sandbox has no CAP_SYSLOG to read it.)
+    let host_kernel =
+        String::from_utf8(Command::new("uname").arg("-r").output().unwrap().stdout).unwrap();
+    let sandbox_kernel = d.ok(&["exec", "--", "uname", "-r"], &repo);
+    assert_ne!(
+        sandbox_kernel.trim(),
+        host_kernel.trim(),
+        "sandbox shares the host kernel: not gVisor"
+    );
+    let dmesg = d.cli(&["exec", "--", "dmesg"], &repo);
+    assert!(
+        !dmesg.status.success(),
+        "dmesg must be denied: the sandbox has no CAP_SYSLOG"
+    );
     let mountinfo = d.ok(&["exec", "--", "cat", "/proc/self/mountinfo"], &repo);
     let bad = host_mounts_outside_workspace(&mountinfo);
     assert!(bad.is_empty(), "{}", bad.join("\n"));

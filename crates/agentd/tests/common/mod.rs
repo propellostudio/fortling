@@ -13,6 +13,8 @@ const PSEUDO_FS: &[&str] = &[
     "overlay",
     "shm",
     "devtmpfs",
+    // gVisor's own in-sandbox /dev (anything host-backed shows up as 9p and stays checked).
+    "dev",
     "securityfs",
     "debugfs",
     "bpf",
