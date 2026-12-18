@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
-  "description": "IPC for the main UI webview only. Preview webviews (M4) get no capability: they load untrusted code from the sandbox.",
-  "windows": ["main"],
-  "webviews": ["main"],
+  "description": "IPC for the main UI webview only, granted by webview label (a window grant would also cover the preview, a child webview of the main window). The preview webview loads untrusted code from the sandbox and gets no capability.",
+  "webviews": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "dialog:allow-open",
@@ -13,6 +14,13 @@
     "allow-terminal-input",
     "allow-terminal-resize",
     "allow-terminal-restart",
-    "allow-terminal-detach"
+    "allow-terminal-detach",
+    "allow-preview-list",
+    "allow-preview-set-rewrite",
+    "allow-preview-show",
+    "allow-preview-bounds",
+    "allow-preview-hide",
+    "allow-preview-reload",
+    "allow-preview-open-external"
   ]
 }

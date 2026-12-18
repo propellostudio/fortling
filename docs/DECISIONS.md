@@ -543,3 +543,85 @@ that a resize made meanwhile is never undone. The Docker CLI does the same.
   folder) come back for each new sandbox. M5's caches will persist agent state.
 - The replay is raw output. A full-screen agent redraws on its next update or
   resize, so a reattach can briefly show stale frames.
+
+## M4 decisions
+
+## D42. Previews reach sandbox ports through an in-sandbox relay, one exec per connection
+
+Sandboxes publish no ports. Many have no network at all, and the rest sit on an
+internal network the host cannot route to. Dev servers often bind to 127.0.0.1
+only. So the daemon reaches them from inside: at creation the Docker driver
+copies a small static binary, `agentd-relay`, from the local helper image to
+`/opt/agentd/agentd-relay` (root-owned, 0755). Each preview connection is one
+`docker exec -i agentd-relay <port>`, which pipes stdin/stdout to the port on the
+sandbox's loopback.
+
+- *Rejected:* routing through the proxy sidecar's control channel. That only
+  exists for proxied sandboxes, and the sidecar cannot reach the sandbox's
+  loopback.
+- *Rejected:* one multiplexed exec per sandbox. It is fewer execs, but adds a
+  framing protocol and a long-lived process for little gain at dev-server
+  request rates. Browsers keep connections alive, and the daemon reuses the
+  upstream connection for each browser connection's keep-alive requests.
+- The relay runs as the sandbox user with the sandbox's own privileges, so it
+  grants nothing the agent could not already do. It is copied before the first
+  start, so gVisor sees it too, and works with any image, glibc or musl.
+- The proxy image doubles as the helper image (`/agentd-relay` next to
+  `/agentd-proxy`). It is built locally and never pulled (D34).
+- `SandboxSpec.helper_image` is set only when `preview.ports` is non-empty.
+  `preview: { ports: [] }` turns previews off and copies nothing.
+
+## D43. The preview server: 127.0.0.1:7770, routed by Host only
+
+- It listens on 127.0.0.1 only. `AGENTD_PREVIEW_PORT` overrides the port (`0`
+  picks a free one, `off` disables previews). If the port is taken, previews are
+  disabled with a warning and the daemon still starts. `GET /v1/version` reports
+  the port.
+- `Host` must be exactly `<session>-<port>.localhost:<preview port>`, and the
+  port must be listening now (scan cached 1 s) and allowed by `preview.ports`.
+  Anything else gets 404 or 502 before any exec. A DNS-rebinding page carries its
+  own name in Host and gets 404. Each preview has its own origin, so cookies and
+  storage are not shared between sessions or ports, or with the main UI.
+- Host rewrite defaults to on. Requests carry `Host: localhost:<port>`, and
+  `Origin`/`Referer` are mapped too, but only when they are the preview's own
+  origin, so foreign origins pass through for the dev server's CORS checks.
+  `Location` redirects to `localhost`/`127.0.0.1`/`[::1]:<port>` map back to the
+  preview URL. Vite and Next.js check Host and Origin on HMR WebSockets, which is
+  why the default is on. The toggle (app checkbox; `POST
+  .../previews/{port}`) is per session and port, and held in memory. It is for
+  apps that build absolute URLs or scope cookies to their real host.
+- A `101 Switching Protocols` response upgrades both sides and copies bytes
+  both ways (HMR).
+
+## D44. The previewed app runs in an IPC-less child webview, never an iframe
+
+- It is a child webview of the main window (`Window::add_child`, which needs
+  Tauri's `unstable` feature), labelled `preview`, over a placeholder box in the
+  pane. Its URL is an external `http://…localhost:7770` URL, so its origin
+  differs from the UI's (`tauri://localhost`, or `localhost:1420` in dev).
+- The capability now grants by webview label (`webviews: ["main"]`) and no longer
+  by window. Tauri matches a capability if the webview *or* its window matches,
+  so `windows: ["main"]` would have handed the main UI's commands to the
+  preview. There is no `remote` section. A unit test pins all of this. Tauri also
+  treats the preview's origin as remote, never as the app's own.
+- The preview webview is incognito: no persistent cookies or storage, and none
+  shared with the UI. It can navigate only to preview URLs (`on_navigation`).
+  New windows and downloads are refused. The main UI's CSP adds
+  `frame-ancestors 'none'`, so the preview cannot frame the UI.
+- "Open in browser" accepts only a URL that passes the same validation, then
+  hands it to `open` or `xdg-open`.
+- Preview commands are `async`, because `add_child` waits on the main thread.
+
+## M4 known limits
+
+- The preview webview is drawn on top of the main webview. HTML overlays in the
+  main UI (menus, dialogs) cannot cover the preview area.
+- Ports are detected by polling (every 2 s in the app, at most once a second per
+  session in the daemon), so a new dev server takes a moment to appear.
+- The host-rewrite toggle is not persisted. It resets when the daemon restarts or
+  the session is removed. A persistent setting belongs in `preview.ports[].rewriteHost`.
+- Dev servers that pin an absolute HMR URL (e.g. `server.hmr.clientPort`) or
+  build absolute links to `localhost:<port>` need host rewrite off, or need to
+  be configured for the preview URL.
+- Only the Docker driver implements `connect_port`.
+

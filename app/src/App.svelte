@@ -1,5 +1,6 @@
 <script lang="ts">
   import { backend, layerLabel, type Change, type ResolvedView, type SessionStatus } from "./lib/backend";
+  import Preview from "./lib/Preview.svelte";
   import Terminal from "./lib/Terminal.svelte";
 
   let repo = $state("");
@@ -114,7 +115,13 @@
       {/if}
     </section>
     <section class="preview" aria-label="Preview">
-      <p class="placeholder">Previews of dev servers appear here (M4).</p>
+      {#if session && !approval}
+        {#key session.id}
+          <Preview session={session.id} />
+        {/key}
+      {:else}
+        <p class="placeholder">Previews of dev servers appear here.</p>
+      {/if}
     </section>
   </main>
 
@@ -226,6 +233,10 @@
   footer {
     padding: 12px;
     overflow: auto;
+  }
+  section.preview {
+    padding: 0;
+    overflow: hidden;
   }
   footer {
     border-top: 1px solid var(--border);

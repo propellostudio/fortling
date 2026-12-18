@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::egress::{self, SessionFiles};
+use crate::preview;
 use crate::sandbox::{self, Desired, HostContext, NetPlan};
 use crate::terminal;
 
@@ -105,6 +106,7 @@ pub struct Daemon {
     watcher: StdMutex<Option<notify::RecommendedWatcher>>,
     egress: egress::Controller,
     terminals: terminal::Terminals,
+    previews: preview::Previews,
 }
 
 /// Digest of a resolved spec, used to bind an approval to exactly what was shown.
@@ -161,6 +163,7 @@ impl Daemon {
             watcher: StdMutex::new(None),
             egress,
             terminals: terminal::Terminals::default(),
+            previews: preview::Previews::default(),
         }))
     }
 
@@ -246,6 +249,7 @@ impl Daemon {
             user: sandbox::sandbox_user(),
             available: caps.isolation,
             extra_denied: vec![self.cfg.state_dir.clone()],
+            helper_image: self.cfg.proxy_image.clone(),
         })
     }
 
@@ -342,6 +346,7 @@ impl Daemon {
 
     fn forget(&self, id: &str) {
         self.terminals.forget(id);
+        self.previews.forget(id);
         let _ = std::fs::remove_dir_all(SessionFiles::new(&self.cfg.state_dir, id).dir);
         let _ = std::fs::remove_file(
             self.cfg
@@ -493,6 +498,83 @@ impl Daemon {
         sessions.remove(id);
         self.forget(id);
         Ok(true)
+    }
+
+    pub fn previews(&self) -> &preview::Previews {
+        &self.previews
+    }
+
+    /// The session's previews: listening ports selected by `preview.ports`.
+    pub async fn list_previews(&self, id: &str) -> Result<Vec<agentd_api::Preview>> {
+        let preview_port = self
+            .previews
+            .port()
+            .ok_or_else(|| anyhow!("the preview server is not running (see the daemon's log)"))?;
+        let (driver, selected) = self.selected_previews(id).await?;
+        drop(driver);
+        Ok(preview::views(id, preview_port, &selected, |p| {
+            self.previews.rewrite_override(id, p)
+        }))
+    }
+
+    /// Toggle host rewrite for one preview (until the session goes away).
+    pub async fn set_preview(
+        &self,
+        id: &str,
+        port: u16,
+        rewrite_host: bool,
+    ) -> Result<Option<agentd_api::Preview>> {
+        self.previews.set_rewrite(id, port, rewrite_host);
+        Ok(self
+            .list_previews(id)
+            .await?
+            .into_iter()
+            .find(|p| p.port == port))
+    }
+
+    /// Where a preview request goes: the driver, and whether to rewrite Host.
+    /// Fails unless `port` is currently one of the session's previews.
+    pub async fn preview_target(
+        &self,
+        id: &str,
+        port: u16,
+    ) -> Result<(Arc<dyn SandboxDriver>, bool)> {
+        let (driver, selected) = self.selected_previews(id).await?;
+        let (_, rewrite) = selected
+            .iter()
+            .find(|(l, _)| l.port == port)
+            .ok_or_else(|| anyhow!("port {port} is not a preview of {id} (nothing listening, or not in preview.ports)"))?;
+        let rewrite = self.previews.rewrite_override(id, port).unwrap_or(*rewrite);
+        Ok((driver, rewrite))
+    }
+
+    async fn selected_previews(
+        &self,
+        id: &str,
+    ) -> Result<(
+        Arc<dyn SandboxDriver>,
+        Vec<(agentd_driver::ListeningPort, bool)>,
+    )> {
+        let (driver, spec) = {
+            let sessions = self.sessions.lock().await;
+            let s = sessions
+                .get(id)
+                .ok_or_else(|| anyhow!("no session '{id}'"))?;
+            (
+                self.driver(&s.record.driver)?,
+                s.record.applied.preview.clone(),
+            )
+        };
+        if !sandbox::wants_previews_of(&spec) {
+            return Ok((driver, vec![]));
+        }
+        let listening = self
+            .previews
+            .listening(id, &driver)
+            .await
+            .with_context(|| format!("checking {id} for dev servers"))?;
+        let selected = preview::select_ports(&spec.ports, spec.rewrite_host, &listening);
+        Ok((driver, selected))
     }
 
     /// Attach to the session's agent terminal, starting the agent on first use.

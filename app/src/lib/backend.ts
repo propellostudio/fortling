@@ -58,6 +58,27 @@ export type TermEvent =
   | { type: "error"; message: string }
   | { type: "closed" };
 
+/** A dev server in the sandbox (daemon API shape). */
+export interface Preview {
+  port: number;
+  url: string;
+  rewrite_host: boolean;
+  loopback_only: boolean;
+}
+
+export interface PreviewList {
+  previewPort: number;
+  previews: Preview[];
+}
+
+/** CSS pixels in the main webview. */
+export interface Bounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface Backend {
   resolveSpec(repo: string, profile: string | null): Promise<ResolvedView>;
   /** Native folder picker; null if cancelled. */
@@ -70,6 +91,14 @@ export interface Backend {
   terminalRestart(handle: number): Promise<void>;
   /** Stop showing the terminal; the agent keeps running. */
   terminalDetach(handle: number): Promise<void>;
+  previewList(session: string): Promise<PreviewList>;
+  previewSetRewrite(session: string, port: number, rewriteHost: boolean): Promise<Preview>;
+  /** Show a preview URL in the isolated preview webview, placed at `bounds`. */
+  previewShow(url: string, bounds: Bounds): Promise<void>;
+  previewBounds(bounds: Bounds): Promise<void>;
+  previewHide(): Promise<void>;
+  previewReload(): Promise<void>;
+  previewOpenExternal(url: string): Promise<void>;
 }
 
 const tauriBackend: Backend = {
@@ -88,6 +117,14 @@ const tauriBackend: Backend = {
   terminalResize: (handle, cols, rows) => invoke("terminal_resize", { handle, cols, rows }),
   terminalRestart: (handle) => invoke("terminal_restart", { handle }),
   terminalDetach: (handle) => invoke("terminal_detach", { handle }),
+  previewList: (session) => invoke<PreviewList>("preview_list", { session }),
+  previewSetRewrite: (session, port, rewriteHost) =>
+    invoke<Preview>("preview_set_rewrite", { session, port, rewriteHost }),
+  previewShow: (url, bounds) => invoke("preview_show", { url, bounds }),
+  previewBounds: (bounds) => invoke("preview_bounds", { bounds }),
+  previewHide: () => invoke("preview_hide"),
+  previewReload: () => invoke("preview_reload"),
+  previewOpenExternal: (url) => invoke("preview_open_external", { url }),
 };
 
 const noBackend = () => Promise.reject(new Error("No backend: run inside the desktop app."));
@@ -100,6 +137,13 @@ const unavailable: Backend = {
   terminalResize: noBackend,
   terminalRestart: noBackend,
   terminalDetach: noBackend,
+  previewList: noBackend,
+  previewSetRewrite: noBackend,
+  previewShow: noBackend,
+  previewBounds: noBackend,
+  previewHide: noBackend,
+  previewReload: noBackend,
+  previewOpenExternal: noBackend,
 };
 
 export const backend: Backend = isTauri() ? tauriBackend : unavailable;

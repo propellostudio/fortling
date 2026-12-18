@@ -1,8 +1,8 @@
 fn main() {
     // List every command so Tauri generates an `allow-<command>` permission for
     // each and denies any command a capability does not grant. Only the main
-    // webview gets them (capabilities/default.json); preview webviews (M4) load
-    // untrusted code and get none.
+    // webview gets them (capabilities/default.json); the preview webview loads
+    // untrusted code and gets none.
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "resolve_spec",
@@ -12,6 +12,13 @@ fn main() {
             "terminal_resize",
             "terminal_restart",
             "terminal_detach",
+            "preview_list",
+            "preview_set_rewrite",
+            "preview_show",
+            "preview_bounds",
+            "preview_hide",
+            "preview_reload",
+            "preview_open_external",
         ]),
     ))
     .expect("tauri build");

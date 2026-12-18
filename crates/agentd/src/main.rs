@@ -110,6 +110,13 @@ enum Command {
         #[arg(long, short)]
         file: Option<PathBuf>,
     },
+    /// List the dev servers in this repo's sandbox and their preview URLs.
+    Previews {
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show this repo's session log (egress requests, blocked and allowed).
     Logs {
         #[arg(long, short)]
@@ -238,6 +245,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             // stdin is read on a blocking thread that only returns on input.
             rt.shutdown_background();
             r.map(|_| ExitCode::SUCCESS)
+        }
+        Command::Previews { file, json } => {
+            let path = spec_path(file.as_deref())?;
+            rt()?
+                .block_on(lifecycle::previews(&path, json))
+                .map(|_| ExitCode::SUCCESS)
         }
         Command::Logs { file, tail, json } => {
             let path = spec_path(file.as_deref())?;

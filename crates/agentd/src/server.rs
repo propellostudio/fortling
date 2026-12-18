@@ -42,6 +42,8 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/sessions/{id}/exec", get(exec_ws))
         .route("/v1/sessions/{id}/agent", get(agent_ws))
         .route("/v1/sessions/{id}/log", get(log))
+        .route("/v1/sessions/{id}/previews", get(previews))
+        .route("/v1/sessions/{id}/previews/{port}", post(set_preview))
         .with_state(daemon)
 }
 
@@ -50,6 +52,7 @@ async fn version(State(d): State<AppState>) -> Json<Version> {
         version: env!("CARGO_PKG_VERSION").into(),
         api: agentd_api::API_VERSION.into(),
         drivers: d.registry().names(),
+        preview_port: d.previews().port(),
     })
 }
 
@@ -105,6 +108,34 @@ async fn log(
     match d.log(&id, q.tail.unwrap_or(50).min(10_000)) {
         Ok(v) => Json(v).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn previews(State(d): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    if d.status(&id).await.is_none() {
+        return err(StatusCode::NOT_FOUND, format!("no session '{id}'"));
+    }
+    match d.list_previews(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::CONFLICT, format!("{e:#}")),
+    }
+}
+
+async fn set_preview(
+    State(d): State<AppState>,
+    UrlPath((id, port)): UrlPath<(String, u16)>,
+    Json(body): Json<agentd_api::PreviewSettings>,
+) -> Response {
+    if d.status(&id).await.is_none() {
+        return err(StatusCode::NOT_FOUND, format!("no session '{id}'"));
+    }
+    match d.set_preview(&id, port, body.rewrite_host).await {
+        Ok(Some(p)) => Json(p).into_response(),
+        Ok(None) => err(
+            StatusCode::NOT_FOUND,
+            format!("port {port} is not a preview of {id}"),
+        ),
+        Err(e) => err(StatusCode::CONFLICT, format!("{e:#}")),
     }
 }
 

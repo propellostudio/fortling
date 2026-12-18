@@ -24,6 +24,11 @@ pub mod ports;
 
 pub use ports::{ListeningPort, parse_proc_net_tcp};
 
+/// Where drivers put agentd's port relay inside sandboxes that have a
+/// [`SandboxSpec::helper_image`]. Usage: `agentd-relay <port>`; it pipes
+/// stdin/stdout to that port on the sandbox's loopback.
+pub const RELAY_PATH: &str = "/opt/agentd/agentd-relay";
+
 /// Label every driver must attach to sandboxes it creates for agentd, holding the
 /// session id. `list` filters on it.
 pub const LABEL_SESSION: &str = "dev.agentd.session";
@@ -141,6 +146,11 @@ pub struct SandboxSpec {
     pub name: String,
     /// Image reference understood by the driver.
     pub image: String,
+    /// Local image holding agentd's helper binaries (the port relay at
+    /// `/agentd-relay`). The driver copies them into the sandbox at creation, at
+    /// [`RELAY_PATH`], owned by root. `None`: no previews.
+    #[serde(default)]
+    pub helper_image: Option<String>,
     /// The image is built on this machine (agentd's catalog): never pull it, since
     /// a registry name could be squatted. Missing means "build it".
     #[serde(default)]
@@ -236,14 +246,77 @@ pub struct Capabilities {
     /// Isolation tiers the driver knows but cannot offer here, with the reason.
     pub unavailable: Vec<(Isolation, String)>,
     pub snapshot: bool,
+    /// `connect_port` works (previews).
     pub port_forward: bool,
 }
 
-/// Host-side address a sandbox port is reachable on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ForwardedPort {
-    pub sandbox_port: u16,
-    pub host_addr: std::net::SocketAddr,
+/// A byte stream to a TCP port inside a sandbox (see
+/// [`SandboxDriver::connect_port`]).
+pub struct PortConn {
+    reader: Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    writer: Pin<Box<dyn AsyncWrite + Send>>,
+}
+
+impl PortConn {
+    pub fn new(
+        reader: Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+        writer: Pin<Box<dyn AsyncWrite + Send>>,
+    ) -> Self {
+        Self { reader, writer }
+    }
+
+    /// From a relay process: its stdin is the write side, its stdout the read
+    /// side. Its stderr is dropped.
+    pub fn from_exec(session: ExecSession) -> Self {
+        use futures_util::StreamExt;
+        let control = session.control;
+        let bytes = session.output.filter_map(move |chunk| {
+            // Keep the exec alive as long as its output is read.
+            let _keep = &control;
+            let item = match chunk {
+                Ok(ExecOutput::Stdout(b)) => Some(Ok(b)),
+                Ok(ExecOutput::Stderr(_)) => None,
+                Err(e) => Some(Err(std::io::Error::other(e.to_string()))),
+            };
+            std::future::ready(item)
+        });
+        Self {
+            reader: Box::pin(tokio_util::io::StreamReader::new(bytes)),
+            writer: session.stdin,
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for PortConn {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.reader.as_mut().poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PortConn {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.writer.as_mut().poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.writer.as_mut().poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.writer.as_mut().poll_shutdown(cx)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,8 +351,11 @@ pub trait SandboxDriver: Send + Sync {
     /// TCP ports processes in the sandbox are listening on.
     async fn list_listening_ports(&self, name: &str) -> Result<Vec<ListeningPort>>;
 
-    async fn port_forward(&self, _name: &str, _port: u16) -> Result<ForwardedPort> {
-        Err(self.unsupported("port_forward"))
+    /// Open a connection to `port` inside the sandbox, including servers bound
+    /// to its loopback only. Needs a sandbox created with a `helper_image` (or a
+    /// driver that can reach its ports some other way).
+    async fn connect_port(&self, _name: &str, _port: u16) -> Result<PortConn> {
+        Err(self.unsupported("connect_port"))
     }
 
     /// Attach to the egress proxy's control stream (`NetworkSpec::Proxied`).

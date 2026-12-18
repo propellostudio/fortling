@@ -105,6 +105,20 @@ pub struct HostContext {
     pub available: Vec<Isolation>,
     /// Paths that must never be mounted (e.g. the daemon's own state dir).
     pub extra_denied: Vec<PathBuf>,
+    /// agentd's local helper image (port relay), for sandboxes with previews.
+    pub helper_image: String,
+}
+
+/// Whether the spec asks for previews at all.
+pub fn wants_previews(spec: &ResolvedSpec) -> bool {
+    wants_previews_of(&spec.preview)
+}
+
+pub fn wants_previews_of(preview: &agentd_spec::model::Preview) -> bool {
+    match &preview.ports {
+        agentd_spec::model::PreviewPorts::Auto(_) => true,
+        agentd_spec::model::PreviewPorts::List(ports) => !ports.is_empty(),
+    }
 }
 
 /// How a sandbox with egress or secrets is wired (prepared by the daemon).
@@ -272,6 +286,7 @@ pub fn build(
     }
 
     let mut sandbox = SandboxSpec {
+        helper_image: wants_previews(spec).then(|| host.helper_image.clone()),
         name: session.into(),
         image: image.reference,
         local_image: image.local,
@@ -481,6 +496,7 @@ mod tests {
 
     fn host(r: &Repo) -> HostContext {
         HostContext {
+            helper_image: "agentd-proxy:test".into(),
             home: Some(r.home.clone()),
             user: "1000:1000".into(),
             available: vec![Isolation::Container],

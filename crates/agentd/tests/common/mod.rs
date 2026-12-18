@@ -162,6 +162,8 @@ pub fn start_daemon_with(envs: &[(&str, &str)]) -> Daemon {
         .env("AGENTD_ENABLE_FAKE_DRIVER", "1")
         .env("AGENTD_TICK_MS", "500")
         .env("HOME", &home)
+        // Tests run daemons side by side: a free preview port each.
+        .env("AGENTD_PREVIEW_PORT", "0")
         .envs(envs.iter().copied())
         .stderr(Stdio::inherit())
         .spawn()

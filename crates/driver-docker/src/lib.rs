@@ -46,8 +46,9 @@ use bollard::models::{
     Mount as DMount, MountTmpfsOptions, MountType, NetworkConnectRequest, NetworkCreateRequest,
 };
 use bollard::query_parameters::{
-    AttachContainerOptions, CreateContainerOptions, CreateImageOptions, InspectContainerOptions,
-    ListContainersOptions, RemoveContainerOptions, ResizeExecOptions, StopContainerOptions,
+    AttachContainerOptions, CreateContainerOptions, CreateImageOptions,
+    DownloadFromContainerOptions, InspectContainerOptions, ListContainersOptions,
+    RemoveContainerOptions, ResizeExecOptions, StopContainerOptions, UploadToContainerOptions,
 };
 use futures_util::{StreamExt, TryStreamExt};
 
@@ -71,6 +72,8 @@ pub fn network_name(sandbox: &str) -> String {
 
 pub struct DockerDriver {
     docker: Docker,
+    /// Relay tarballs (ready to upload) per helper image.
+    relay_cache: std::sync::Mutex<HashMap<String, bytes::Bytes>>,
 }
 
 impl DockerDriver {
@@ -79,7 +82,10 @@ impl DockerDriver {
     pub fn connect() -> Result<Self> {
         let docker =
             Docker::connect_with_defaults().map_err(|e| DriverError::Unavailable(e.to_string()))?;
-        Ok(Self { docker })
+        Ok(Self {
+            docker,
+            relay_cache: Default::default(),
+        })
     }
 
     pub async fn ping(&self) -> Result<()> {
@@ -506,6 +512,74 @@ impl DockerDriver {
         }))
     }
 
+    /// The relay from the helper image, as a tarball that puts it at
+    /// [`RELAY_PATH`] (root-owned, 0755). Cached per image.
+    async fn relay_tar(&self, image: &str) -> Result<bytes::Bytes> {
+        if let Some(t) = self.relay_cache.lock().unwrap().get(image) {
+            return Ok(t.clone());
+        }
+        // Never pulled, like the proxy: a registry name could be squatted.
+        if self
+            .docker
+            .inspect_image(
+                image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
+            .await
+            .is_err()
+        {
+            return Err(DriverError::Unavailable(format!(
+                "agentd helper image '{image}' is not present in the Docker engine; build it with scripts/build-images.sh"
+            )));
+        }
+        // Read the file out of a container that is created but never started.
+        let tmp = format!(
+            "agentd-relay-extract-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let body = ContainerCreateBody {
+            image: Some(image.to_string()),
+            network_disabled: Some(true),
+            labels: Some(HashMap::from([(
+                LABEL_ROLE.to_string(),
+                "relay-extract".to_string(),
+            )])),
+            ..Default::default()
+        };
+        self.docker
+            .create_container(
+                Some(CreateContainerOptions {
+                    name: Some(tmp.clone()),
+                    ..Default::default()
+                }),
+                body,
+            )
+            .await
+            .map_err(map_err)?;
+        let archive: std::result::Result<Vec<bytes::Bytes>, _> = self
+            .docker
+            .download_from_container(
+                &tmp,
+                Some(DownloadFromContainerOptions {
+                    path: "/agentd-relay".into(),
+                }),
+            )
+            .try_collect()
+            .await;
+        let _ = self.remove_container(&tmp).await;
+        let archive = archive.map_err(map_err)?.concat();
+        let relay = relay_from_archive(&archive)?;
+        let tar = relay_tarball(&relay)?;
+        self.relay_cache
+            .lock()
+            .unwrap()
+            .insert(image.to_string(), tar.clone());
+        Ok(tar)
+    }
+
     async fn create_proxied(&self, spec: &SandboxSpec, p: &ProxySpec) -> Result<IpAddr> {
         // Never pull the proxy: a registry name could be squatted.
         if self
@@ -561,7 +635,7 @@ impl SandboxDriver for DockerDriver {
             isolation: vec![Isolation::Container],
             unavailable: vec![],
             snapshot: false,
-            port_forward: false,
+            port_forward: true,
         };
         if gvisor {
             caps.isolation.push(Isolation::Gvisor);
@@ -585,6 +659,10 @@ impl SandboxDriver for DockerDriver {
             });
         }
         self.ensure_image(&spec.image, spec.local_image).await?;
+        let relay = match &spec.helper_image {
+            Some(image) => Some(self.relay_tar(image).await?),
+            None => None,
+        };
         let proxy_ip = match &spec.network {
             NetworkSpec::None => None,
             NetworkSpec::Proxied(p) => match self.create_proxied(spec, p).await {
@@ -603,6 +681,25 @@ impl SandboxDriver for DockerDriver {
         if let Err(e) = self.docker.create_container(Some(opts), body).await {
             let _ = self.destroy(&spec.name).await;
             return Err(map_err(e));
+        }
+        // Before the first start, so every runtime (gVisor included) sees it.
+        if let Some(relay) = relay
+            && let Err(e) = self
+                .docker
+                .upload_to_container(
+                    &spec.name,
+                    Some(UploadToContainerOptions {
+                        path: "/".into(),
+                        ..Default::default()
+                    }),
+                    bollard::body_full(relay),
+                )
+                .await
+        {
+            let _ = self.destroy(&spec.name).await;
+            return Err(DriverError::Runtime(format!(
+                "copying the preview relay into the sandbox: {e}"
+            )));
         }
         self.inspect(&spec.name).await?.ok_or_else(|| {
             DriverError::Runtime(format!("created '{}' but cannot inspect it", spec.name))
@@ -835,6 +932,18 @@ impl SandboxDriver for DockerDriver {
         })
     }
 
+    async fn connect_port(&self, name: &str, port: u16) -> Result<PortConn> {
+        let req = ExecRequest {
+            cmd: vec![RELAY_PATH.to_string(), port.to_string()],
+            tty: false,
+            size: None,
+            env: Default::default(),
+            workdir: None,
+            stdin: true,
+        };
+        Ok(PortConn::from_exec(self.exec(name, req).await?))
+    }
+
     async fn list_listening_ports(&self, name: &str) -> Result<Vec<ListeningPort>> {
         // tcp6 is missing when IPv6 is disabled; cat still prints tcp and exits 1.
         let (_, out, _) =
@@ -885,6 +994,65 @@ impl ExecControl for DockerExec {
 
 /// Parse Docker's RFC 3339 timestamps (`2026-12-17T10:00:00.123456789Z`). Returns
 /// `None` for Docker's zero time (`0001-01-01T00:00:00Z`) and anything unparsable.
+/// The `agentd-relay` file from a `GET /containers/{id}/archive` tarball.
+fn relay_from_archive(archive: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut ar = tar::Archive::new(archive);
+    let entries = ar
+        .entries()
+        .map_err(|e| DriverError::Runtime(format!("reading the helper image: {e}")))?;
+    for entry in entries {
+        let mut entry =
+            entry.map_err(|e| DriverError::Runtime(format!("reading the helper image: {e}")))?;
+        let is_relay = entry
+            .path()
+            .ok()
+            .is_some_and(|p| p.file_name().is_some_and(|n| n == "agentd-relay"));
+        if is_relay && entry.header().entry_type().is_file() {
+            let mut data = Vec::new();
+            entry
+                .read_to_end(&mut data)
+                .map_err(|e| DriverError::Runtime(format!("reading the helper image: {e}")))?;
+            return Ok(data);
+        }
+    }
+    Err(DriverError::Runtime(
+        "the helper image has no /agentd-relay: rebuild it with scripts/build-images.sh".into(),
+    ))
+}
+
+/// A tarball placing `relay` at [`RELAY_PATH`]: root-owned, 0755, read-only to
+/// the sandbox user.
+fn relay_tarball(relay: &[u8]) -> Result<bytes::Bytes> {
+    let err = |e: std::io::Error| DriverError::Runtime(format!("packing the relay: {e}"));
+    let mut b = tar::Builder::new(Vec::new());
+    let path = RELAY_PATH.trim_start_matches('/');
+    let dir = Path::new(path).parent().expect("relay path has a parent");
+    let mut dirs: Vec<&Path> = dir
+        .ancestors()
+        .filter(|d| !d.as_os_str().is_empty())
+        .collect();
+    dirs.reverse();
+    for d in dirs {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_mode(0o755);
+        h.set_uid(0);
+        h.set_gid(0);
+        h.set_size(0);
+        b.append_data(&mut h, format!("{}/", d.display()), std::io::empty())
+            .map_err(err)?;
+    }
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::Regular);
+    h.set_mode(0o755);
+    h.set_uid(0);
+    h.set_gid(0);
+    h.set_size(relay.len() as u64);
+    b.append_data(&mut h, path, relay).map_err(err)?;
+    Ok(bytes::Bytes::from(b.into_inner().map_err(err)?))
+}
+
 pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
     let (date, rest) = s.split_once('T')?;
     let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
@@ -928,11 +1096,38 @@ pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_tarball_round_trips_to_a_root_owned_executable() {
+        let tar = relay_tarball(b"\x7fELF-relay").unwrap();
+        let mut ar = tar::Archive::new(&tar[..]);
+        let mut seen = vec![];
+        for e in ar.entries().unwrap() {
+            let e = e.unwrap();
+            let h = e.header();
+            assert_eq!((h.uid().unwrap(), h.gid().unwrap()), (0, 0));
+            assert_eq!(h.mode().unwrap(), 0o755);
+            seen.push(e.path().unwrap().display().to_string());
+        }
+        assert_eq!(seen, ["opt/", "opt/agentd/", "opt/agentd/agentd-relay"]);
+        // What the engine returns for GET /archive?path=/agentd-relay: one file.
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(5);
+        h.set_mode(0o755);
+        h.set_entry_type(tar::EntryType::Regular);
+        b.append_data(&mut h, "agentd-relay", &b"relay"[..])
+            .unwrap();
+        let archive = b.into_inner().unwrap();
+        assert_eq!(relay_from_archive(&archive).unwrap(), b"relay");
+        assert!(relay_from_archive(&relay_tarball(b"x").unwrap()[..0]).is_err());
+    }
     use std::collections::BTreeMap;
 
     fn spec() -> SandboxSpec {
         SandboxSpec {
             local_image: false,
+            helper_image: None,
             name: "agentd-x".into(),
             image: "node:24-bookworm-slim".into(),
             isolation: Isolation::Container,

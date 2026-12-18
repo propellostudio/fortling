@@ -11,6 +11,11 @@
 //! | GET    | /v1/sessions/{id}/exec        | WebSocket, see [`exec`]    |
 //! | GET    | /v1/sessions/{id}/agent       | WebSocket, see [`agent`]   |
 //! | GET    | /v1/sessions/{id}/log         | → `Vec<serde_json::Value>` (`?tail=N`) |
+//! | GET    | /v1/sessions/{id}/previews    | → `Vec<`[`Preview`]`>`     |
+//! | POST   | /v1/sessions/{id}/previews/{port} | [`PreviewSettings`] → [`Preview`] |
+//!
+//! Previews themselves are served on 127.0.0.1 ([`Version::preview_port`], 7770
+//! by default) at `http://<session>-<port>.localhost:<preview port>/`.
 //!
 //! Errors are a non-2xx status with an [`ErrorBody`].
 
@@ -29,6 +34,28 @@ pub struct Version {
     pub version: String,
     pub api: String,
     pub drivers: Vec<String>,
+    /// Port of the preview server on 127.0.0.1, if it is running.
+    #[serde(default)]
+    pub preview_port: Option<u16>,
+}
+
+/// A dev server in a sandbox, reachable at `url` (see `GET .../previews`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preview {
+    pub port: u16,
+    /// `http://<session>-<port>.localhost:<preview port>/`
+    pub url: String,
+    /// Requests reach the server with `Host: localhost:<port>` (and matching
+    /// `Origin`/`Referer`); redirects to `localhost:<port>` map back to `url`.
+    pub rewrite_host: bool,
+    /// Bound to the sandbox's loopback only (still previewable).
+    pub loopback_only: bool,
+}
+
+/// Body of `POST /v1/sessions/{id}/previews/{port}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewSettings {
+    pub rewrite_host: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -60,6 +60,7 @@ pub async fn daemon() -> Result<()> {
         registry,
     )?;
     let listener = agentd::server::bind(&socket).await?;
+    start_previews(&d).await;
     d.spawn_background()?;
     tracing::info!(socket = %socket.display(), state = %state_dir.display(), drivers = ?d.registry().names(), "agentd daemon listening");
     let serve = agentd::server::serve(d, listener);
@@ -68,6 +69,73 @@ pub async fn daemon() -> Result<()> {
         _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
     }
     let _ = std::fs::remove_file(&socket);
+    Ok(())
+}
+
+/// The preview server: 127.0.0.1 only, port `AGENTD_PREVIEW_PORT` (default 7770,
+/// `0` picks a free one, `off` disables). A taken port disables previews with a
+/// warning rather than stopping the daemon.
+async fn start_previews(d: &std::sync::Arc<agentd::daemon::Daemon>) {
+    let port = match std::env::var("AGENTD_PREVIEW_PORT").ok().as_deref() {
+        Some("off") => {
+            tracing::info!("previews disabled (AGENTD_PREVIEW_PORT=off)");
+            return;
+        }
+        Some(p) => match p.parse::<u16>() {
+            Ok(p) => p,
+            Err(_) => {
+                tracing::warn!("AGENTD_PREVIEW_PORT={p} is not a port; previews disabled");
+                return;
+            }
+        },
+        None => agentd::preview::DEFAULT_PORT,
+    };
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("previews disabled: cannot listen on 127.0.0.1:{port}: {e}");
+            return;
+        }
+    };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    d.previews().set_port(port);
+    tracing::info!("previews at http://<session>-<port>.localhost:{port}/");
+    let d = d.clone();
+    tokio::spawn(async move {
+        if let Err(e) = agentd::preview::serve(d, listener).await {
+            tracing::error!("preview server stopped: {e:#}");
+        }
+    });
+}
+
+/// `agentd previews`: the dev servers of this repo's sandbox.
+pub async fn previews(spec_path: &Path, json: bool) -> Result<()> {
+    let id = agentd_api::session_id(spec_path);
+    let list: Vec<agentd_api::Preview> = client()?
+        .expect::<(), _>(Method::GET, &format!("/v1/sessions/{id}/previews"), None)
+        .await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+    if list.is_empty() {
+        println!("{id}: no dev servers listening yet");
+    }
+    for p in list {
+        let mut notes = vec![];
+        if !p.rewrite_host {
+            notes.push("host rewrite off");
+        }
+        if p.loopback_only {
+            notes.push("loopback only");
+        }
+        let notes = if notes.is_empty() {
+            String::new()
+        } else {
+            format!("  ({})", notes.join(", "))
+        };
+        println!("{:>5}  {}{notes}", p.port, p.url);
+    }
     Ok(())
 }
 

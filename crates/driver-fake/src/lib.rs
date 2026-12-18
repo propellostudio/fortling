@@ -37,6 +37,7 @@ pub enum Call {
     Destroy(String),
     UpdateResources(String, Resources),
     Exec(String, Vec<String>),
+    ConnectPort(String, u16),
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,8 @@ struct Sandbox {
 #[derive(Default)]
 struct State {
     sandboxes: BTreeMap<String, Sandbox>,
+    /// Real addresses that stand in for sandbox ports (`connect_port`).
+    port_targets: HashMap<(String, u16), std::net::SocketAddr>,
     calls: Vec<Call>,
     exec_requests: Vec<(String, ExecRequest)>,
     next_id: u64,
@@ -117,6 +120,16 @@ impl FakeDriver {
             .sandboxes
             .get(name)
             .map(|s| s.spec.clone())
+    }
+
+    /// Make `port` in sandbox `name` reachable through `connect_port`, backed by
+    /// a real server at `target` (for preview tests).
+    pub fn route_port(&self, name: &str, port: u16, target: std::net::SocketAddr) {
+        self.state
+            .lock()
+            .unwrap()
+            .port_targets
+            .insert((name.to_string(), port), target);
     }
 
     pub fn set_listening(&self, name: &str, ports: Vec<ListeningPort>) {
@@ -208,7 +221,7 @@ impl SandboxDriver for FakeDriver {
             isolation: self.isolation.clone(),
             unavailable,
             snapshot: false,
-            port_forward: false,
+            port_forward: true,
         })
     }
 
@@ -365,6 +378,29 @@ impl SandboxDriver for FakeDriver {
             output: stream::iter(chunks).boxed(),
             control,
         })
+    }
+
+    async fn connect_port(&self, name: &str, port: u16) -> Result<PortConn> {
+        self.record(Call::ConnectPort(name.into(), port));
+        let running = self.with(name, |s| s.info.state == SandboxState::Running)?;
+        if !running {
+            return Err(DriverError::Runtime(format!(
+                "sandbox '{name}' is not running"
+            )));
+        }
+        let target = self
+            .state
+            .lock()
+            .unwrap()
+            .port_targets
+            .get(&(name.to_string(), port))
+            .copied()
+            .ok_or_else(|| DriverError::Runtime(format!("port {port}: connection refused")))?;
+        let stream = tokio::net::TcpStream::connect(target)
+            .await
+            .map_err(|e| DriverError::Runtime(format!("port {port}: {e}")))?;
+        let (r, w) = stream.into_split();
+        Ok(PortConn::new(Box::pin(r), Box::pin(w)))
     }
 
     async fn list_listening_ports(&self, name: &str) -> Result<Vec<ListeningPort>> {
@@ -609,6 +645,7 @@ mod tests {
     fn spec(name: &str) -> SandboxSpec {
         SandboxSpec {
             local_image: false,
+            helper_image: None,
             name: name.into(),
             image: "img".into(),
             isolation: Isolation::Container,

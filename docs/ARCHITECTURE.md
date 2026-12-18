@@ -35,6 +35,8 @@ crates/
   proxy/                     agentd-proxy: allowlist DNS, SNI/Host routing, TLS
                              inspection for secret-bound hosts, substitution and
                              response scrubbing, control protocol (lib + binary)
+  relay/                     agentd-relay: static, dependency-free stdin/stdout ⇄
+                             sandbox-loopback TCP pipe, copied into sandboxes (D42)
   agentd/                    The binary + library:
     src/sandbox.rs           resolved spec → SandboxSpec (mount safety, isolation, network plan)
     src/egress.rs            session CA + trust bundle, placeholders, proxy config,
@@ -42,16 +44,21 @@ crates/
     src/daemon.rs            sessions, up/approval, apply, watcher, timeout/drift tick
     src/server.rs            axum on the Unix socket; exec and agent terminal over WebSocket
     src/terminal.rs          the agent terminal: PTY exec, scrollback, attachments (D36)
+    src/preview.rs           port selection, the Host-routed preview server on
+                             127.0.0.1:7770, host rewrite, WebSocket pass-through (D43)
     src/lifecycle.rs         up/status/stop/down/exec/attach/logs commands
 app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/backend.ts         The only module that talks to the host (IPC today,
                              daemon HTTP for the future web console)
   src/lib/Terminal.svelte    xterm.js agent terminal (untrusted output; D38)
+  src/lib/Preview.svelte     preview pane: tabs per port, the box the preview webview covers
   src-tauri/                 Tauri backend: a daemon client over the Unix socket;
                              commands allowlisted in build.rs + capabilities (D37)
-images/proxy/Dockerfile      The proxy image (built locally, never pulled; D34)
+    src/preview.rs           the IPC-less preview child webview (D44)
+images/proxy/Dockerfile      The helper image: proxy + relay (built locally, never pulled; D34)
 images/node-24/Dockerfile    base/node-24 with the agent CLIs (built locally; D39)
-testdata/                    Fixture repos (nextjs-sample, ...)
+testdata/                    Fixture repos (nextjs-sample, ...); preview-ipc-probe/
+                             (the M4 manual security check)
 docs/                        DECISIONS, this file
 ```
 
@@ -94,6 +101,27 @@ and log), D34 (image).
 
 The agent starts on first attach and outlives every window. It stays exited
 until someone restarts it (D36).
+
+## Previews (built, M4)
+
+```
+ preview webview (child of main window, label "preview", incognito, no capability)
+   │ http://<session>-<port>.localhost:7770/   (browsers resolve *.localhost to loopback)
+   ▼
+ daemon preview server 127.0.0.1:7770 ── Host → (session, port); unknown Host → 404
+   │ port must be listening now (/proc/net/tcp*, 1 s cache) and allowed by preview.ports
+   │ host rewrite (default on, per-preview toggle): Host/Origin/Referer → localhost:<port>,
+   │ Location localhost:<port> → preview URL
+   │ one upstream connection per browser connection; 101 → bidirectional copy (HMR)
+   ▼
+ driver.connect_port: docker exec -i /opt/agentd/agentd-relay <port>
+   ▼
+ sandbox loopback :<port>  (dev server; no published ports, works with network: none)
+```
+
+The pane in the main UI is an empty box; the host lays the preview webview over
+it and moves it when the layout changes. "Open in browser" hands the validated
+URL to the system browser, which reaches the same server (D42–D44).
 
 ## The spec pipeline (built)
 
@@ -147,8 +175,8 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
  │  internal network (no route out)                               │
  │   sandbox container ── DNS, :80, :443 ──────▶ proxy sidecar ───┼─▶ egress bridge ─▶ internet
  │   /workspace (rw), protected paths (ro),       allowlist, logs,│
- │   agent.yaml (ro), placeholders only           secret swap,    │
- │                                                 port streams   │
+ │   agent.yaml (ro), placeholders only,          secret swap     │
+ │   /opt/agentd/agentd-relay (root, ro) ◀── docker exec per preview connection
  └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -160,10 +188,11 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
   TLS (using a per-sandbox CA) only for hosts that have a secret bound to them,
   and tunnels other allowed hosts after checking SNI. It logs every request. Real
   secret values reach it from the daemon over its stdin, held in memory only.
-- **Preview:** listening ports are read from `/proc/net/tcp*` through the driver.
-  The daemon opens streams through the sidecar's control port (sandboxes on
-  internal networks cannot publish ports) and routes
-  `<session>-<port>.localhost:7770` by Host, including WebSocket upgrades.
+- **Preview (built):** listening ports are read from `/proc/net/tcp*` through the
+  driver. Each browser connection becomes one `docker exec` of the in-sandbox
+  relay (sandboxes publish no ports, and many have no network at all; D42). The
+  daemon routes `<session>-<port>.localhost:7770` by Host, including WebSocket
+  upgrades.
 - **Session log:** JSONL per session. It records commands, file changes,
   `host-exec-file` events, network allow/block (with the rule that decided it) and
   secret substitutions (secret name and host, never the value).
@@ -193,6 +222,14 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
   gVisor: a real PTY that follows resizes, agent writes in /workspace appear on
   the host as the user, detach/reattach, exit/restart, and Claude Code starting
   from base/node-24.
+- `crates/agentd/tests/preview.rs`: previews against the fake driver with a real
+  HTTP/WebSocket server (rewrite on/off, redirects, keep-alive reuse, WebSockets,
+  unknown hosts and ports, explicit port lists, stopped sandboxes).
+- `crates/agentd/tests/preview_docker.rs`: **M4 acceptance** against Docker, runc
+  and gVisor: a dev server the agent starts on the sandbox's loopback is listed
+  without config and served (HTTP, redirects, WebSocket echo, toggle); the relay
+  is root-owned and not writable by the agent.
+- `testdata/preview-ipc-probe/`: the manual M4 security check in the desktop app.
 - `scripts/test-vm/check-app.sh`: clippy and tests for the Tauri backend in a
   throwaway Linux build container on the test VM.
 - `crates/agentd/tests/lifecycle.rs`: the M1 acceptance check through the real CLI

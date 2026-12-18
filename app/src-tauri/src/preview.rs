@@ -1,0 +1,204 @@
+//! The preview pane: a child webview of the main window showing a dev server
+//! from the sandbox.
+//!
+//! The previewed app is untrusted code. It is never an iframe in the main UI:
+//! it gets its own webview (label [`LABEL`]) on its own origin
+//! (`http://<session>-<port>.localhost:<preview port>`), which
+//! - no capability names (capabilities/default.json grants by webview label
+//!   `main` only, never by window), so every IPC call from it is refused;
+//! - is incognito: no cookies or storage persist, and none are shared with the
+//!   main UI (whose origin differs anyway);
+//! - can only navigate within preview URLs; new windows and downloads are
+//!   refused. "Open in browser" hands a validated preview URL to the system
+//!   browser.
+
+use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
+
+pub const LABEL: &str = "preview";
+
+/// Whether `url` is a preview URL of this daemon: plain http, a single
+/// `<session>-<port>.localhost` label, and the daemon's preview port.
+pub fn is_preview_url(url: &Url, preview_port: u16) -> bool {
+    if url.scheme() != "http"
+        || url.port() != Some(preview_port)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let Some(label) = host.strip_suffix(".localhost") else {
+        return false;
+    };
+    let Some((session, port)) = label.rsplit_once('-') else {
+        return false;
+    };
+    !label.contains('.')
+        && !session.is_empty()
+        && session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && port.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
+pub fn parse(url: &str, preview_port: u16) -> Result<Url, String> {
+    let u = Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
+    if is_preview_url(&u, preview_port) {
+        Ok(u)
+    } else {
+        Err(format!("{url} is not an agentd preview URL"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+pub struct Bounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Bounds {
+    fn clamped(self) -> Self {
+        Self {
+            x: self.x.max(0.0),
+            y: self.y.max(0.0),
+            width: self.width.max(1.0),
+            height: self.height.max(1.0),
+        }
+    }
+}
+
+/// Show `url` in the preview webview at `bounds` (CSS pixels of the main
+/// webview, which fills the window), creating it on first use.
+pub fn show(app: &AppHandle, url: Url, preview_port: u16, bounds: Bounds) -> Result<(), String> {
+    let b = bounds.clamped();
+    if let Some(w) = app.get_webview(LABEL) {
+        let same = w.url().map(|u| u == url).unwrap_or(false);
+        if !same {
+            w.navigate(url).map_err(|e| e.to_string())?;
+        }
+        place(&w, b)?;
+        return w.show().map_err(|e| e.to_string());
+    }
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| "the main window is gone".to_string())?;
+    let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(url))
+        .incognito(true)
+        .disable_drag_drop_handler()
+        .on_navigation(move |u| is_preview_url(u, preview_port) || u.as_str() == "about:blank")
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_download(|_, _| false);
+    window
+        .add_child(
+            builder,
+            LogicalPosition::new(b.x, b.y),
+            LogicalSize::new(b.width, b.height),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn place(w: &tauri::Webview, b: Bounds) -> Result<(), String> {
+    w.set_position(LogicalPosition::new(b.x, b.y))
+        .and_then(|_| w.set_size(LogicalSize::new(b.width, b.height)))
+        .map_err(|e| e.to_string())
+}
+
+pub fn set_bounds(app: &AppHandle, bounds: Bounds) -> Result<(), String> {
+    match app.get_webview(LABEL) {
+        Some(w) => place(&w, bounds.clamped()),
+        None => Ok(()),
+    }
+}
+
+pub fn hide(app: &AppHandle) -> Result<(), String> {
+    match app.get_webview(LABEL) {
+        Some(w) => w.hide().map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+pub fn reload(app: &AppHandle) -> Result<(), String> {
+    match app.get_webview(LABEL) {
+        Some(w) => w.reload().map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Open a (validated) preview URL in the system browser.
+pub fn open_external(url: &Url) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("/usr/bin/open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    };
+    cmd.arg(url.as_str())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("opening the browser: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_preview_urls_pass() {
+        let ok = |s: &str| is_preview_url(&Url::parse(s).unwrap(), 7770);
+        assert!(ok("http://agentd-app-1a2b3c4d-5173.localhost:7770/"));
+        assert!(ok(
+            "http://agentd-app-1a2b3c4d-5173.localhost:7770/src/main.ts?t=1#x"
+        ));
+        for bad in [
+            "https://agentd-app-1a2b3c4d-5173.localhost:7770/",
+            "http://agentd-app-1a2b3c4d-5173.localhost:7771/",
+            "http://agentd-app-1a2b3c4d-5173.localhost/",
+            "http://localhost:7770/",
+            "http://localhost:1420/", // the app's own dev server
+            "http://tauri.localhost:7770/",
+            "http://ipc.localhost:7770/",
+            "http://a.agentd-app-5173.localhost:7770/",
+            "http://agentd-app-5173.localhost.evil.com:7770/",
+            "http://user@agentd-app-5173.localhost:7770/",
+            "http://127.0.0.1:7770/",
+            "tauri://localhost/",
+            "ipc://localhost/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        assert!(parse("http://s-1.localhost:7770/", 7770).is_ok());
+        assert!(parse("not a url", 7770).is_err());
+    }
+
+    /// The preview webview must get no IPC: the capability is scoped to the
+    /// main *webview*. Granting by window would also cover child webviews of
+    /// the main window, and `remote` would open IPC to remote origins.
+    #[test]
+    fn capability_is_scoped_to_the_main_webview() {
+        let cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        assert!(cap.get("windows").is_none(), "grant by webview, not window");
+        assert!(cap.get("remote").is_none(), "no IPC for remote origins");
+        assert_eq!(cap["webviews"], serde_json::json!(["main"]));
+        let caps = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities"))
+            .unwrap()
+            .count();
+        assert_eq!(caps, 1, "one capability file, reviewed here");
+    }
+}

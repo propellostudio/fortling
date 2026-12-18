@@ -4,13 +4,15 @@ Run AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode) in sandboxes,
 declared by an `agent.yaml` in your repo. Secure by default: egress is denied,
 only the workspace is mounted, and real secrets never enter the sandbox.
 
-**Status: M3.** The daemon runs sandboxes from `agent.yaml` (Docker, optional
+**Status: M4.** The daemon runs sandboxes from `agent.yaml` (Docker, optional
 gVisor), reconciles edits, asks before widening access, and enforces timeouts.
 A sandbox's only way out is its own egress proxy: allowed hosts only, every
 request logged, and secrets swapped in from your keychain only on requests to
 their bound hosts. The sandbox only ever sees placeholders. The desktop app (or
 `agentd attach`) opens the agent's terminal: Claude Code running in the sandbox,
-editing your repo through `/workspace`. See
+editing your repo through `/workspace`. When the agent starts a dev server, it
+appears in the preview pane beside the terminal, hot reload included, at
+`http://<session>-<port>.localhost:7770/` (also openable in your browser). See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 [docs/DECISIONS.md](docs/DECISIONS.md).
 
@@ -34,6 +36,7 @@ agentd up                                      # create/update the sandbox; asks
 agentd attach                                  # the agent's terminal (Ctrl-] detaches; it keeps running)
 agentd exec -- ls /                            # run a command inside (-t for a terminal)
 agentd status                                  # phase, resources, expiry, pending edits
+agentd previews                                # dev servers in the sandbox and their preview URLs
 agentd logs                                    # egress log: allowed and blocked, with the rule
 agentd stop | agentd down                      # stop (keep) or remove
 ```
@@ -42,7 +45,7 @@ agentd stop | agentd down                      # stop (keep) or remove
 
 ```sh
 cargo test                        # everything that needs no Docker (proxy security logic included)
-TEST_VM=agent@<vm> scripts/test-vm/run-tests.sh   # Docker + gVisor suites: M1, M2 security, M3 terminal (docs/TEST_VM.md)
+TEST_VM=agent@<vm> scripts/test-vm/run-tests.sh   # Docker + gVisor suites: M1, M2 security, M3 terminal, M4 previews (docs/TEST_VM.md)
 TEST_VM=agent@<vm> scripts/test-vm/check-app.sh   # Tauri backend clippy + tests in a Linux build container
 cd app && npm ci && npm run check && npm run build
 npm run tauri dev                 # desktop app; on Linux needs libwebkit2gtk-4.1-dev

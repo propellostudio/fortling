@@ -3,7 +3,9 @@
 //! agent, which keeps running in the daemon.
 //!
 //! Every command is listed in build.rs and granted to the main webview only
-//! (capabilities/default.json). Preview webviews (M4) get none.
+//! (capabilities/default.json). The preview webview gets none (see preview.rs).
+
+mod preview;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,6 +27,109 @@ struct ResolvedView {
     #[serde(flatten)]
     resolved: agentd_spec::Resolved,
     warnings: Vec<String>,
+}
+
+/// The daemon's preview port, asked once.
+#[derive(Default)]
+struct PreviewPort(tokio::sync::Mutex<Option<u16>>);
+
+impl PreviewPort {
+    async fn get(&self) -> Result<u16, String> {
+        let mut p = self.0.lock().await;
+        if let Some(p) = *p {
+            return Ok(p);
+        }
+        let v: agentd_api::Version = client()?
+            .expect::<(), _>(agentd_client::Method::GET, "/v1/version", None)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let port = v
+            .preview_port
+            .ok_or("the daemon's preview server is not running (see its log)")?;
+        *p = Some(port);
+        Ok(port)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewList {
+    preview_port: u16,
+    previews: Vec<agentd_api::Preview>,
+}
+
+#[tauri::command]
+async fn preview_list(
+    session: String,
+    port: tauri::State<'_, PreviewPort>,
+) -> Result<PreviewList, String> {
+    let preview_port = port.get().await?;
+    let previews = client()?
+        .expect::<(), _>(
+            agentd_client::Method::GET,
+            &format!("/v1/sessions/{session}/previews"),
+            None,
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(PreviewList {
+        preview_port,
+        previews,
+    })
+}
+
+#[tauri::command]
+async fn preview_set_rewrite(
+    session: String,
+    port: u16,
+    rewrite_host: bool,
+) -> Result<agentd_api::Preview, String> {
+    client()?
+        .expect(
+            agentd_client::Method::POST,
+            &format!("/v1/sessions/{session}/previews/{port}"),
+            Some(&agentd_api::PreviewSettings { rewrite_host }),
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+// Async: creating a webview waits on the main thread, which a sync command
+// would block.
+#[tauri::command]
+async fn preview_show(
+    app: tauri::AppHandle,
+    url: String,
+    bounds: preview::Bounds,
+    port: tauri::State<'_, PreviewPort>,
+) -> Result<(), String> {
+    let preview_port = port.get().await?;
+    let url = preview::parse(&url, preview_port)?;
+    preview::show(&app, url, preview_port, bounds)
+}
+
+#[tauri::command]
+async fn preview_bounds(app: tauri::AppHandle, bounds: preview::Bounds) -> Result<(), String> {
+    preview::set_bounds(&app, bounds)
+}
+
+#[tauri::command]
+async fn preview_hide(app: tauri::AppHandle) -> Result<(), String> {
+    preview::hide(&app)
+}
+
+#[tauri::command]
+async fn preview_reload(app: tauri::AppHandle) -> Result<(), String> {
+    preview::reload(&app)
+}
+
+#[tauri::command]
+async fn preview_open_external(
+    url: String,
+    port: tauri::State<'_, PreviewPort>,
+) -> Result<(), String> {
+    let url = preview::parse(&url, port.get().await?)?;
+    preview::open_external(&url)
 }
 
 #[tauri::command]
@@ -267,6 +372,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Terminals::default())
+        .manage(PreviewPort::default())
         .invoke_handler(tauri::generate_handler![
             resolve_spec,
             open_repo,
@@ -275,6 +381,13 @@ pub fn run() {
             terminal_resize,
             terminal_restart,
             terminal_detach,
+            preview_list,
+            preview_set_rewrite,
+            preview_show,
+            preview_bounds,
+            preview_hide,
+            preview_reload,
+            preview_open_external,
         ])
         .run(tauri::generate_context!())
         .expect("error while running agentd app");
