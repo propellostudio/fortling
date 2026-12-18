@@ -111,6 +111,19 @@ impl Daemon {
     }
 }
 
+/// Runs `agentd down` for a repo when dropped, so a failing test does not leave
+/// a sandbox behind on the engine.
+struct DownOnDrop<'a> {
+    d: &'a Daemon,
+    repo: PathBuf,
+}
+
+impl Drop for DownOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = self.d.cli(&["down"], &self.repo);
+    }
+}
+
 fn spec(driver: &str, cpus: u32, memory: &str) -> String {
     format!(
         "version: 1\nruntime:\n  driver: {driver}\n  image: base/node-24\n  resources: {{ cpus: {cpus}, memory: {memory} }}\n"
@@ -122,6 +135,10 @@ fn acceptance(driver: &str) {
     let repo = d.home.join("src/app");
     std::fs::create_dir_all(&repo).unwrap();
     let spec_path = write_repo(&repo, &spec(driver, 2, "2Gi"));
+    let _cleanup = DownOnDrop {
+        d: &d,
+        repo: repo.clone(),
+    };
 
     // agentd up starts a sandbox.
     let out = d.ok(&["up", "--yes"], &repo);
