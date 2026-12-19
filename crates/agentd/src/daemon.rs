@@ -1379,7 +1379,9 @@ fn auth_status(
                 stored: c
                     .keychain
                     .parse::<SecretRef>()
-                    .is_ok_and(|r| store.get(&r).is_ok()),
+                    // Existence only: showing sign-in status must not read
+                    // (or ask macOS for) the credential itself.
+                    .is_ok_and(|r| store.exists(&r).unwrap_or(false)),
                 hosts: c.hosts.clone(),
             })
             .collect(),

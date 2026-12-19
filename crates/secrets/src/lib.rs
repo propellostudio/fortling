@@ -96,6 +96,17 @@ impl fmt::Debug for SecretValue {
 pub trait SecretStore: Send + Sync {
     fn get(&self, r: &SecretRef) -> Result<SecretValue, SecretError>;
     fn set(&self, r: &SecretRef, value: &SecretValue) -> Result<(), SecretError>;
+
+    /// Whether a value is stored, without reading it where the backend
+    /// allows: on macOS this asks the keychain for the item's attributes only,
+    /// which does not need (or prompt for) access to the secret.
+    fn exists(&self, r: &SecretRef) -> Result<bool, SecretError> {
+        match self.get(r) {
+            Ok(_) => Ok(true),
+            Err(SecretError::NotFound(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 /// The OS keychain for `keychain://`, the process environment for `env://`.
@@ -117,6 +128,13 @@ impl SecretStore for SystemStore {
         match r {
             SecretRef::Env(_) => Err(SecretError::ReadOnly(r.to_string())),
             SecretRef::Keychain { service, account } => keychain::set(r, service, account, value),
+        }
+    }
+
+    fn exists(&self, r: &SecretRef) -> Result<bool, SecretError> {
+        match r {
+            SecretRef::Env(var) => Ok(std::env::var(var).is_ok_and(|v| !v.is_empty())),
+            SecretRef::Keychain { service, account } => keychain::exists(r, service, account),
         }
     }
 }
@@ -156,6 +174,46 @@ mod keychain {
             .set_password(v.expose())
             .map_err(|e| unavailable(r, e))
     }
+
+    /// macOS: a search for the generic password's attributes only, in the
+    /// login keychain (where keyring stores it). Without `kSecReturnData` the
+    /// keychain does not check the item's access list, so this never shows
+    /// the "wants to use your confidential information" prompt.
+    #[cfg(target_os = "macos")]
+    pub fn exists(r: &SecretRef, service: &str, account: &str) -> Result<bool, SecretError> {
+        use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+        use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
+        const NOT_FOUND: i32 = -25300; // errSecItemNotFound
+        let fail = |e: security_framework::base::Error| SecretError::Unavailable {
+            uri: r.to_string(),
+            reason: e.to_string(),
+        };
+        let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User).map_err(fail)?;
+        let found = ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .keychains(&[keychain])
+            .service(service)
+            .account(account)
+            .load_attributes(true)
+            .load_data(false)
+            .limit(Limit::Max(1))
+            .search();
+        match found {
+            Ok(items) => Ok(!items.is_empty()),
+            Err(e) if e.code() == NOT_FOUND => Ok(false),
+            Err(e) => Err(fail(e)),
+        }
+    }
+
+    /// Linux (Secret Service): reading the item is the only portable check.
+    #[cfg(target_os = "linux")]
+    pub fn exists(r: &SecretRef, service: &str, account: &str) -> Result<bool, SecretError> {
+        match get(r, service, account) {
+            Ok(_) => Ok(true),
+            Err(SecretError::NotFound(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -171,6 +229,10 @@ mod keychain {
 
     pub fn set(r: &SecretRef, _: &str, _: &str, _: &SecretValue) -> Result<(), SecretError> {
         get(r, "", "").map(|_| ())
+    }
+
+    pub fn exists(r: &SecretRef, _: &str, _: &str) -> Result<bool, SecretError> {
+        get(r, "", "").map(|_| true)
     }
 }
 
@@ -256,6 +318,16 @@ mod tests {
             SystemStore.set(&r, &SecretValue::new("x")),
             Err(SecretError::ReadOnly(_))
         ));
+        assert!(SystemStore.exists(&r).unwrap());
+        assert!(
+            !SystemStore
+                .exists(&"env://AGENTD_TEST_UNSET_X".parse().unwrap())
+                .unwrap()
+        );
+        let m = MemoryStore::default();
+        assert!(!m.exists(&r).unwrap());
+        m.set(&r, &SecretValue::new("v")).unwrap();
+        assert!(m.exists(&r).unwrap());
     }
 
     #[test]

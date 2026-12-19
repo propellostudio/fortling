@@ -202,6 +202,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
  "keyring",
+ "security-framework 3.7.0",
  "thiserror 2.0.21",
 ]
 

@@ -926,3 +926,18 @@ Not used: a comment-preserving YAML library. It would be a new dependency
 on the path that writes the security spec; the line editor covers what
 `agentd init` writes and common hand-written styles, and the refuse-if-unsure
 check covers the rest. Revisit if people hit the refusal often.
+
+## D58. Sign-in status checks that a keychain item exists; it never reads it
+
+Choosing a repo in the app asks the daemon which agents are signed in. That
+check used to read the credential, which on macOS shows "agentd wants to use
+your confidential information stored in agentd in your keychain" just for
+opening a repo (again after every rebuild, since the keychain's grant is tied
+to the binary). `SecretStore::exists` now answers it: on macOS a keychain
+search for the item's attributes only (no `kSecReturnData`), which the
+keychain answers without checking the item's access list, through
+`security-framework` (already in the tree via `keyring`). `agentd secrets
+check` uses it too. The value is read only where it is used: at `up`, to give
+it to the session's egress proxy, so that remains the one prompt. On Linux
+(Secret Service) there is no portable metadata-only lookup, so `exists` still
+reads the item there.

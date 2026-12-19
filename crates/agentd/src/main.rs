@@ -442,8 +442,15 @@ fn secrets(command: SecretsCommand) -> Result<ExitCode> {
                 } else {
                     ""
                 };
-                match SystemStore.get(&r) {
-                    Ok(_) => println!("ok       {name}  {r}{note}"),
+                // Existence only: no value is read, so no keychain prompt.
+                match SystemStore.exists(&r).and_then(|found| {
+                    if found {
+                        Ok(())
+                    } else {
+                        Err(agentd_secrets::SecretError::NotFound(r.to_string()))
+                    }
+                }) {
+                    Ok(()) => println!("ok       {name}  {r}{note}"),
                     Err(e) => {
                         ok = false;
                         println!("missing  {name}  {e}{note}");
