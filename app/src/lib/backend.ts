@@ -75,6 +75,8 @@ export interface AuthCredential {
   env: string;
   how: string;
   stored: boolean;
+  /** The only hosts this credential is sent to (once approved). */
+  hosts: string[];
 }
 
 /** An agent's sign-in (daemon API shape). */
@@ -84,6 +86,8 @@ export interface AgentAuthStatus {
   credentials: AuthCredential[];
   selected: string | null;
   hosts: string[];
+  /** Hosts an agent catalog update adds for the selected credential, awaiting approval at Start. */
+  pending_hosts: string[];
 }
 
 /** A dev server in the sandbox (daemon API shape). */

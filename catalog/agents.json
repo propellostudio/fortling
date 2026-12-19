@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "serial": 1,
+  "agents": {
+    "claude-code": {
+      "label": "Claude Code",
+      "command": ["claude"],
+      "env": { "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1" },
+      "npm": "@anthropic-ai/claude-code",
+      "bin": "claude",
+      "egress": ["platform.claude.com"],
+      "credentials": [
+        {
+          "id": "subscription",
+          "label": "Claude subscription",
+          "env": "CLAUDE_CODE_OAUTH_TOKEN",
+          "keychain": "keychain://agentd/claude-oauth-token",
+          "how": "Run `claude setup-token` in a terminal on this computer and paste the token it prints.",
+          "hosts": ["api.anthropic.com"]
+        },
+        {
+          "id": "api-key",
+          "label": "Anthropic API key",
+          "env": "ANTHROPIC_API_KEY",
+          "keychain": "keychain://agentd/anthropic-api-key",
+          "how": "Create a key at console.anthropic.com and paste it.",
+          "hosts": ["api.anthropic.com"]
+        }
+      ]
+    },
+    "codex": {
+      "label": "Codex",
+      "command": ["codex"],
+      "npm": "@openai/codex",
+      "bin": "codex",
+      "credentials": [
+        {
+          "id": "api-key",
+          "label": "OpenAI API key",
+          "env": "OPENAI_API_KEY",
+          "keychain": "keychain://agentd/openai-api-key",
+          "how": "Create a key at platform.openai.com and paste it.",
+          "hosts": ["api.openai.com"]
+        }
+      ]
+    },
+    "gemini-cli": {
+      "label": "Gemini CLI",
+      "command": ["gemini"],
+      "npm": "@google/gemini-cli",
+      "bin": "gemini",
+      "credentials": [
+        {
+          "id": "api-key",
+          "label": "Gemini API key",
+          "env": "GEMINI_API_KEY",
+          "keychain": "keychain://agentd/gemini-api-key",
+          "how": "Create a key at aistudio.google.com and paste it.",
+          "hosts": ["generativelanguage.googleapis.com"]
+        }
+      ]
+    },
+    "opencode": {
+      "label": "opencode",
+      "command": ["opencode"],
+      "npm": "opencode-ai",
+      "bin": "opencode",
+      "credentials": [
+        {
+          "id": "api-key",
+          "label": "Anthropic API key",
+          "env": "ANTHROPIC_API_KEY",
+          "keychain": "keychain://agentd/anthropic-api-key",
+          "how": "Create a key at console.anthropic.com and paste it.",
+          "hosts": ["api.anthropic.com"]
+        }
+      ]
+    }
+  }
+}

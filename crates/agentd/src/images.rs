@@ -3,6 +3,8 @@
 //!
 //! - Catalog Dockerfiles are embedded in agentd and built by the daemon on first
 //!   use, tagged by the hash of their text. They are never pulled (D34).
+//! - Which npm package and binary an agent uses comes from the agent catalog
+//!   (`agentd_catalog`, M5.6); the layer's tag hashes its Dockerfile (D53).
 //! - The agent CLI a repo uses is installed as its own layer on top, at an exact
 //!   version: `agent.version` if set, else the version last installed with
 //!   `agentd agents update` (the latest at first use). The install happens in an
@@ -16,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use agentd_driver::{BuildRequest, SandboxDriver};
 use agentd_spec::ResolvedSpec;
+use agentd_spec::catalog::{Agent, Catalog};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -36,44 +39,9 @@ pub const CATALOG: [(&str, &str); 3] = [
     ),
 ];
 
-/// A known agent CLI: `agent.name`, npm package, binary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentCli {
-    pub name: &'static str,
-    pub package: &'static str,
-    pub bin: &'static str,
-}
-
-pub const AGENTS: [AgentCli; 4] = [
-    AgentCli {
-        name: "claude-code",
-        package: "@anthropic-ai/claude-code",
-        bin: "claude",
-    },
-    AgentCli {
-        name: "codex",
-        package: "@openai/codex",
-        bin: "codex",
-    },
-    AgentCli {
-        name: "gemini-cli",
-        package: "@google/gemini-cli",
-        bin: "gemini",
-    },
-    AgentCli {
-        name: "opencode",
-        package: "opencode-ai",
-        bin: "opencode",
-    },
-];
-
 pub const LABEL_CATALOG: &str = "dev.agentd.catalog";
 pub const LABEL_AGENT: &str = "dev.agentd.agent";
 pub const LABEL_AGENT_VERSION: &str = "dev.agentd.agent-version";
-
-pub fn agent_cli(name: &str) -> Option<AgentCli> {
-    AGENTS.iter().copied().find(|a| a.name == name)
-}
 
 fn catalog_dockerfile(name: &str) -> Option<&'static str> {
     CATALOG.iter().find(|(n, _)| *n == name).map(|(_, d)| *d)
@@ -121,32 +89,40 @@ pub fn base_build(name: &str) -> Option<BuildRequest> {
     })
 }
 
-/// The layer installing `agent` at `version` on catalog image `base`.
-pub fn agent_build(base: &str, agent: AgentCli, version: &str) -> Result<BuildRequest> {
+/// The layer installing agent `name` (as the agent catalog describes it) at
+/// `version` on catalog image `base`.
+pub fn agent_build(base: &str, name: &str, agent: &Agent, version: &str) -> Result<BuildRequest> {
     if !valid_version(version) {
         bail!("'{version}' is not an exact version (e.g. 2.1.4)");
     }
+    // The catalog validates these too; they go into a Dockerfile.
+    if !agentd_spec::catalog::valid_name(name)
+        || !agentd_spec::catalog::valid_npm(&agent.npm)
+        || !agentd_spec::catalog::valid_bin(&agent.bin)
+    {
+        bail!("agent '{name}' has an invalid npm package or binary in the catalog");
+    }
     let base_tag = base_tag(base).ok_or_else(|| anyhow!("'{base}' is not in the catalog"))?;
-    let base_hash = base_tag.rsplit(':').next().unwrap_or_default();
     let dockerfile = format!(
         "FROM {base_tag}\n\
          RUN npm install -g --no-fund --no-audit --loglevel=error {pkg}@{version} \\\n \
          && npm cache clean --force \\\n \
          && {bin} --version\n\
          LABEL {LABEL_AGENT}=\"{name}\" {LABEL_AGENT_VERSION}=\"{version}\"\n",
-        pkg = agent.package,
+        pkg = agent.npm,
         bin = agent.bin,
-        name = agent.name,
     );
+    // Tagged by the Dockerfile's hash, which covers the base image and the
+    // package: a catalog change to either is a new image.
     Ok(BuildRequest {
         tag: format!(
-            "agentd-agent-{}:{}-{base}-{base_hash}",
-            agent.name,
-            version.replace('+', "_")
+            "agentd-agent-{name}:{}-{base}-{}",
+            version.replace('+', "_"),
+            short_hash(&dockerfile, 6)
         ),
         dockerfile,
         labels: BTreeMap::from([
-            (LABEL_AGENT.into(), agent.name.into()),
+            (LABEL_AGENT.into(), name.into()),
             (LABEL_AGENT_VERSION.into(), version.into()),
         ]),
     })
@@ -166,10 +142,14 @@ pub struct Resolved {
     pub agent_version: Option<String>,
 }
 
-/// The parts of a spec that decide its image.
-pub fn key(spec: &ResolvedSpec) -> String {
+/// The parts of a spec (and the catalog) that decide its image.
+pub fn key(spec: &ResolvedSpec, catalog: &Catalog) -> String {
+    let cli = catalog
+        .agent(&spec.agent.name)
+        .map(|a| format!("{}|{}", a.npm, a.bin))
+        .unwrap_or_default();
     format!(
-        "{}|{}|{}",
+        "{}|{}|{}|{cli}",
         spec.runtime.image,
         spec.agent.name,
         spec.agent.version.as_deref().unwrap_or("")
@@ -213,7 +193,10 @@ impl Versions {
 
 /// The newest published version of `agent`, asked of npm from a throwaway
 /// container of catalog image `base` (built if needed).
-pub async fn latest(driver: &dyn SandboxDriver, base: &str, agent: AgentCli) -> Result<String> {
+pub async fn latest(driver: &dyn SandboxDriver, base: &str, agent: &Agent) -> Result<String> {
+    if !agentd_spec::catalog::valid_npm(&agent.npm) {
+        bail!("'{}' is not an npm package name", agent.npm);
+    }
     let req = base_build(base).ok_or_else(|| anyhow!("'{base}' is not in the catalog"))?;
     driver.build_image(&req).await?;
     let out = driver
@@ -222,17 +205,17 @@ pub async fn latest(driver: &dyn SandboxDriver, base: &str, agent: AgentCli) -> 
             vec![
                 "npm".into(),
                 "view".into(),
-                agent.package.into(),
+                agent.npm.clone(),
                 "version".into(),
             ],
         )
         .await
-        .with_context(|| format!("asking npm for the latest {}", agent.package))?;
+        .with_context(|| format!("asking npm for the latest {}", agent.npm))?;
     let v = out.trim().to_string();
     if !valid_version(&v) {
         bail!(
             "npm returned an unexpected version for {}: {v:?}",
-            agent.package
+            agent.npm
         );
     }
     Ok(v)
@@ -243,11 +226,12 @@ pub async fn latest(driver: &dyn SandboxDriver, base: &str, agent: AgentCli) -> 
 pub async fn resolve(
     driver: &dyn SandboxDriver,
     spec: &ResolvedSpec,
+    catalog: &Catalog,
     versions: &Versions,
     actions: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) -> Result<Resolved> {
-    let key = key(spec);
+    let key = key(spec, catalog);
     let name = &spec.runtime.image;
     let Some(base) = name.strip_prefix("base/").filter(|b| base_tag(b).is_some()) else {
         if name.starts_with("base/") {
@@ -255,7 +239,7 @@ pub async fn resolve(
                 "'{name}' is not in the image catalog (base/node-24, base/python-3.13, base/go-1.25)"
             ));
         }
-        if agent_cli(&spec.agent.name).is_some() {
+        if catalog.agent(&spec.agent.name).is_some() {
             warnings.push(format!(
                 "runtime.image '{name}' is not from the catalog: agentd does not install the {} CLI in it",
                 spec.agent.name
@@ -272,7 +256,8 @@ pub async fn resolve(
     if driver.build_image(&base_req).await? {
         actions.push(format!("built image base/{base}"));
     }
-    let Some(agent) = agent_cli(&spec.agent.name) else {
+    let name = spec.agent.name.as_str();
+    let Some(agent) = catalog.agent(name) else {
         return Ok(Resolved {
             image: base_req.tag,
             local: true,
@@ -282,22 +267,22 @@ pub async fn resolve(
     };
     let version = match &spec.agent.version {
         Some(v) => v.clone(),
-        None => match versions.current(agent.name) {
+        None => match versions.current(name) {
             Some(v) => v,
             None => {
                 let v = latest(driver, base, agent).await?;
-                versions.set(agent.name, &v)?;
+                versions.set(name, &v)?;
                 v
             }
         },
     };
-    let req = agent_build(base, agent, &version)?;
+    let req = agent_build(base, name, agent, &version)?;
     if driver
         .build_image(&req)
         .await
-        .with_context(|| format!("installing {} {version}", agent.package))?
+        .with_context(|| format!("installing {} {version}", agent.npm))?
     {
-        actions.push(format!("installed {} {version} on base/{base}", agent.name));
+        actions.push(format!("installed {name} {version} on base/{base}"));
     }
     Ok(Resolved {
         image: req.tag,
@@ -360,8 +345,9 @@ mod tests {
 
     #[test]
     fn agent_layer() {
-        let claude = agent_cli("claude-code").unwrap();
-        let r = agent_build("node-24", claude, "2.1.4").unwrap();
+        let catalog = agentd_spec::catalog::builtin();
+        let claude = catalog.agent("claude-code").unwrap();
+        let r = agent_build("node-24", "claude-code", claude, "2.1.4").unwrap();
         assert!(
             r.tag.starts_with("agentd-agent-claude-code:2.1.4-node-24-"),
             "{}",
@@ -376,11 +362,20 @@ mod tests {
         ));
         assert!(r.dockerfile.contains("&& claude --version"));
         assert_eq!(r.labels[LABEL_AGENT_VERSION], "2.1.4");
-        let b = agent_build("node-24", claude, "1.0.0+b.1").unwrap();
+        let b = agent_build("node-24", "claude-code", claude, "1.0.0+b.1").unwrap();
         assert!(b.tag.contains("1.0.0_b.1"), "{}", b.tag);
-        assert!(agent_build("node-24", claude, "latest").is_err());
-        assert!(agent_build("node-18", claude, "2.1.4").is_err());
-        assert!(agent_cli("custom").is_none());
+        assert!(agent_build("node-24", "claude-code", claude, "latest").is_err());
+        assert!(agent_build("node-18", "claude-code", claude, "2.1.4").is_err());
+        assert!(catalog.agent("custom").is_none());
+        // Another package for the same agent and version is another image.
+        let mut moved = claude.clone();
+        moved.npm = "@anthropic-ai/claude-code-next".into();
+        let m = agent_build("node-24", "claude-code", &moved, "2.1.4").unwrap();
+        assert_ne!(m.tag, r.tag);
+        // Even if a catalog entry slipped past validation, nothing reaches the Dockerfile.
+        let mut evil = claude.clone();
+        evil.bin = "claude; curl evil".into();
+        assert!(agent_build("node-24", "claude-code", &evil, "2.1.4").is_err());
     }
 
     #[test]

@@ -50,6 +50,7 @@ fn new_daemon(state: &std::path::Path, fake: Arc<FakeDriver>) -> Arc<Daemon> {
             proxy_image: "agentd-proxy:test".into(),
             secrets: Arc::new(agentd_secrets::MemoryStore::default()),
             test_upstream_roots_pem: None,
+            catalog_keys: vec![],
         },
         reg,
     )

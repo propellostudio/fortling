@@ -24,6 +24,7 @@ name = "agentd"
 version = "0.1.0"
 dependencies = [
  "agentd-api",
+ "agentd-catalog",
  "agentd-client",
  "agentd-driver",
  "agentd-driver-docker",
@@ -47,11 +48,13 @@ dependencies = [
  "notify",
  "rcgen",
  "rpassword",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.11.0",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
@@ -85,6 +88,18 @@ dependencies = [
  "tauri-plugin-dialog",
  "tokio",
  "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
+name = "agentd-catalog"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -194,6 +209,7 @@ dependencies = [
 name = "agentd-spec"
 version = "0.1.0"
 dependencies = [
+ "agentd-catalog",
  "agentd-hostmatch",
  "indexmap 2.15.0",
  "jsonschema",

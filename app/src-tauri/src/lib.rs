@@ -170,19 +170,37 @@ fn ui_log(message: String) {
 fn resolve_spec(repo: String, profile: Option<String>) -> Result<ResolvedView, String> {
     let path = PathBuf::from(repo).join(agentd_spec::SPEC_FILE_NAME);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    // As the daemon will apply it: with the user's agent sign-in (M5.5).
-    let settings = agentd_client::paths::state_dir()
-        .ok()
+    // As the daemon will apply it: with the user's agent sign-in (M5.5) from
+    // the agent catalog in use (M5.6).
+    let state = agentd_client::paths::state_dir().ok();
+    let settings: agentd_spec::auth::UserSettings = state
+        .as_ref()
         .and_then(|d| std::fs::read(d.join("settings.json")).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    let (resolved, _, warnings) =
-        agentd_spec::resolve_for(&text, profile.as_deref(), Some(&settings))
-            .map_err(|e| e.to_string())?;
+    let catalog = match &state {
+        Some(d) => agentd_spec::catalog::Store::new(d).load(),
+        None => agentd_spec::catalog::Loaded {
+            catalog: agentd_spec::catalog::builtin().clone(),
+            source: agentd_spec::catalog::Source::BuiltIn,
+            local: vec![],
+            warnings: vec![],
+        },
+    };
+    let (resolved, _, mut warnings) = agentd_spec::resolve_for(
+        &text,
+        profile.as_deref(),
+        Some(agentd_spec::auth::User {
+            settings: &settings,
+            catalog: &catalog.catalog,
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    warnings.extend(catalog.warnings);
     Ok(ResolvedView { resolved, warnings })
 }
 
-/// Each built-in agent's sign-in, from the daemon.
+/// Each catalog agent's sign-in, from the daemon.
 #[tauri::command]
 async fn auth_list() -> Result<Vec<agentd_api::AgentAuthStatus>, String> {
     client()?

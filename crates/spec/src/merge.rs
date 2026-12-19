@@ -147,7 +147,7 @@ pub fn resolve(file: &SpecFile, profile: Option<&str>) -> Result<Resolved, Error
 pub fn resolve_for(
     file: &SpecFile,
     profile: Option<&str>,
-    user: Option<&crate::auth::UserSettings>,
+    user: Option<crate::auth::User<'_>>,
 ) -> Result<Resolved, Error> {
     let preset_name = file.preset().to_string();
     let preset = presets::load(&preset_name)

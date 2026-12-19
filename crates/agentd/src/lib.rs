@@ -3,6 +3,7 @@
 
 pub mod daemon;
 pub mod egress;
+pub mod fetch;
 pub mod images;
 pub mod preview;
 pub mod sandbox;

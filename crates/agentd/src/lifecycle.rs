@@ -56,6 +56,7 @@ pub async fn daemon() -> Result<()> {
             proxy_image,
             secrets: std::sync::Arc::new(agentd_secrets::SystemStore),
             test_upstream_roots_pem,
+            catalog_keys: vec![],
         },
         registry,
     )?;
@@ -437,6 +438,13 @@ pub async fn auth_status(json: bool) -> Result<()> {
             None => format!("not connected (agentd auth connect {})", a.agent),
         };
         println!("{:<12} {state}", a.agent);
+        if !a.pending_hosts.is_empty() {
+            println!(
+                "{:<12} an agent catalog update would also send it to {}: approve at the next `agentd up`",
+                "",
+                a.pending_hosts.join(", ")
+            );
+        }
     }
     Ok(())
 }
@@ -448,9 +456,20 @@ pub async fn auth_set(
 ) -> Result<()> {
     let credential = match credential {
         Some(c) => c,
-        None => agentd_spec::auth::for_agent(agent)
-            .map(|a| a.credentials[0].id.to_string())
-            .ok_or_else(|| anyhow::anyhow!("'{agent}' has no built-in sign-in"))?,
+        None => {
+            let list: Vec<agentd_api::AgentAuthStatus> = client()?
+                .expect::<(), _>(Method::GET, "/v1/auth", None)
+                .await?;
+            list.into_iter()
+                .find(|a| a.agent == agent)
+                .and_then(|a| a.credentials.into_iter().next())
+                .map(|c| c.id)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "'{agent}' has no sign-in in the agent catalog (`agentd catalog`)"
+                    )
+                })?
+        }
     };
     let a: agentd_api::AgentAuthStatus = client()?
         .expect(

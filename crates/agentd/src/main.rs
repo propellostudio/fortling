@@ -3,7 +3,8 @@
 //! Spec commands (`init`, `validate`, `resolve`, `schema`) run locally. `daemon`
 //! runs the daemon; the lifecycle commands (`up`, `status`, `stop`, `down`,
 //! `exec`, `logs`) talk to it over its Unix socket. `secrets` works on the OS
-//! keychain directly.
+//! keychain directly, and `catalog` on the agent catalog in agentd's state
+//! directory (the daemon reads it afresh for every operation).
 
 mod lifecycle;
 
@@ -34,8 +35,8 @@ enum Command {
         /// Repo directory to inspect and write into.
         #[arg(long, default_value = ".")]
         dir: PathBuf,
-        /// Agent CLI to run.
-        #[arg(long, default_value = "claude-code", value_parser = agent_names())]
+        /// Agent CLI to run: one from `agentd catalog`.
+        #[arg(long, default_value = "claude-code")]
         agent: String,
         /// Overwrite an existing agent.yaml.
         #[arg(long)]
@@ -110,6 +111,13 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The agent catalog: the agents agentd knows, and installing signed updates.
+    Catalog {
+        #[command(subcommand)]
+        command: Option<CatalogCommand>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Run a command in this repo's sandbox.
     Exec {
         #[arg(long, short)]
@@ -159,7 +167,7 @@ enum Command {
 enum AuthCommand {
     /// Store a credential (read without echo) and use it for this agent.
     Connect {
-        /// claude-code, codex, gemini-cli or opencode.
+        /// An agent from `agentd catalog`, e.g. claude-code.
         agent: String,
         /// e.g. subscription or api-key (default: the agent's first).
         #[arg(long)]
@@ -175,11 +183,33 @@ enum AuthCommand {
 enum AgentsCommand {
     /// Install a version (default: the latest) and make it the default.
     Update {
-        /// claude-code, codex, gemini-cli or opencode.
+        /// An agent from `agentd catalog`, e.g. claude-code.
         name: String,
         /// Exact version, e.g. 2.1.4.
         #[arg(long)]
         version: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CatalogCommand {
+    /// Install a signed catalog update from a file or an https:// URL. The
+    /// signature is read from <source>.sig unless --signature is given.
+    Update {
+        source: String,
+        /// The signature file or URL.
+        #[arg(long)]
+        signature: Option<String>,
+    },
+    /// Maintainers: create a catalog signing key (PKCS#8) and print its public key.
+    #[command(hide = true)]
+    Keygen { out: PathBuf },
+    /// Maintainers: sign a catalog file, writing <file>.sig.
+    #[command(hide = true)]
+    Sign {
+        #[arg(long)]
+        key: PathBuf,
+        file: PathBuf,
     },
 }
 
@@ -211,10 +241,6 @@ struct Target {
 enum Format {
     Table,
     Json,
-}
-
-fn agent_names() -> clap::builder::PossibleValuesParser {
-    clap::builder::PossibleValuesParser::new(init::AGENTS.iter().map(|a| a.name))
 }
 
 fn main() -> ExitCode {
@@ -337,6 +363,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .map(|_| ExitCode::SUCCESS)
         }
         Command::Secrets { command } => secrets(command),
+        Command::Catalog { command, json } => catalog_cmd(command, json).map(|_| ExitCode::SUCCESS),
         other => run_spec(other).map(|_| ExitCode::SUCCESS),
     }
 }
@@ -376,8 +403,9 @@ fn secrets(command: SecretsCommand) -> Result<ExitCode> {
         }
         SecretsCommand::Check { target } => {
             let (path, text) = read_target(&target)?;
+            let user = LocalUser::load();
             let (_, spec, _) =
-                agentd_spec::resolve_for(&text, target.profile.as_deref(), Some(&local_settings()))
+                agentd_spec::resolve_for(&text, target.profile.as_deref(), Some(user.get()))
                     .with_context(|| format!("{}", path.display()))?;
             if spec.secrets.is_empty() {
                 println!("{}: no secrets", path.display());
@@ -421,8 +449,9 @@ fn run_spec(command: Command) -> Result<()> {
         } => cmd_init(&dir, &agent, force, print),
         Command::Validate { target } => {
             let (path, text) = read_target(&target)?;
+            let user = LocalUser::load();
             let (_, _, warnings) =
-                agentd_spec::resolve_for(&text, target.profile.as_deref(), Some(&local_settings()))
+                agentd_spec::resolve_for(&text, target.profile.as_deref(), Some(user.get()))
                     .with_context(|| format!("{}", path.display()))?;
             print_warnings(&warnings);
             let profile = target
@@ -434,8 +463,9 @@ fn run_spec(command: Command) -> Result<()> {
         }
         Command::Resolve { target, format } => {
             let (path, text) = read_target(&target)?;
+            let user = LocalUser::load();
             let (resolved, _, warnings) =
-                agentd_spec::resolve_for(&text, target.profile.as_deref(), Some(&local_settings()))
+                agentd_spec::resolve_for(&text, target.profile.as_deref(), Some(user.get()))
                     .with_context(|| format!("{}", path.display()))?;
             match format {
                 Format::Json => println!("{}", serde_json::to_string_pretty(&resolved)?),
@@ -452,21 +482,155 @@ fn run_spec(command: Command) -> Result<()> {
     }
 }
 
-/// The user's settings as the daemon would read them (agent sign-in), so
+/// The user's settings and agent catalog as the daemon would read them, so
 /// `resolve`, `validate` and `secrets check` show what `up` would apply.
-fn local_settings() -> agentd_spec::auth::UserSettings {
-    let read = || -> Result<agentd_spec::auth::UserSettings> {
-        let path = agentd::paths::state_dir()?.join("settings.json");
-        match fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).with_context(|| format!("{}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
-            Err(e) => Err(e).with_context(|| format!("{}", path.display())),
+struct LocalUser {
+    settings: agentd_spec::auth::UserSettings,
+    catalog: agentd_catalog::Loaded,
+}
+
+impl LocalUser {
+    fn load() -> Self {
+        let read = || -> Result<(agentd_spec::auth::UserSettings, agentd_catalog::Loaded)> {
+            let dir = agentd::paths::state_dir()?;
+            let path = dir.join("settings.json");
+            let settings = match fs::read(&path) {
+                Ok(b) => {
+                    serde_json::from_slice(&b).with_context(|| format!("{}", path.display()))?
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+                Err(e) => return Err(e).with_context(|| format!("{}", path.display())),
+            };
+            Ok((settings, agentd_catalog::Store::new(&dir).load()))
+        };
+        let (settings, catalog) = read().unwrap_or_else(|e| {
+            eprintln!("warning: ignoring your agentd settings: {e:#}");
+            (Default::default(), builtin_loaded())
+        });
+        print_warnings(&catalog.warnings);
+        Self { settings, catalog }
+    }
+
+    fn get(&self) -> agentd_spec::auth::User<'_> {
+        agentd_spec::auth::User {
+            settings: &self.settings,
+            catalog: &self.catalog.catalog,
         }
-    };
-    read().unwrap_or_else(|e| {
-        eprintln!("warning: ignoring your agentd settings: {e:#}");
-        Default::default()
-    })
+    }
+}
+
+fn builtin_loaded() -> agentd_catalog::Loaded {
+    agentd_catalog::Loaded {
+        catalog: agentd_catalog::builtin().clone(),
+        source: agentd_catalog::Source::BuiltIn,
+        local: vec![],
+        warnings: vec![],
+    }
+}
+
+/// Read a file, or fetch an https:// URL.
+fn read_source(source: &str) -> Result<Vec<u8>> {
+    if source.starts_with("https://") || source.starts_with("http://") {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(agentd::fetch::https_get(source, agentd_catalog::MAX_BYTES))
+    } else {
+        fs::read(source).with_context(|| format!("reading {source}"))
+    }
+}
+
+fn catalog_cmd(command: Option<CatalogCommand>, json: bool) -> Result<()> {
+    match command {
+        None => {
+            let user = LocalUser::load();
+            let l = &user.catalog;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "serial": l.catalog.serial,
+                        "source": l.source,
+                        "local": l.local,
+                        "agents": l.catalog.agents,
+                    }))?
+                );
+                return Ok(());
+            }
+            let source = match l.source {
+                agentd_catalog::Source::BuiltIn => "built in",
+                agentd_catalog::Source::Update => "signed update",
+            };
+            println!("agent catalog {} ({source})", l.catalog.serial);
+            for (name, a) in &l.catalog.agents {
+                let local = if l.local.contains(name) {
+                    "  [local]"
+                } else {
+                    ""
+                };
+                println!("  {name:<12} {:<28} npm {}{local}", a.label, a.npm);
+                if let Some(u) = agentd_spec::auth::unapproved(name, user.get()) {
+                    println!(
+                        "  {:<12} awaiting your approval: send your {} also to {} (approve with `agentd up`)",
+                        "",
+                        u.env,
+                        u.hosts.join(", ")
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some(CatalogCommand::Update { source, signature }) => {
+            let bytes = read_source(&source)?;
+            let sig_source = signature.unwrap_or_else(|| format!("{source}.sig"));
+            let sig = String::from_utf8(read_source(&sig_source)?)
+                .with_context(|| format!("{sig_source} is not text"))?;
+            let store = agentd_catalog::Store::new(&agentd::paths::state_dir()?);
+            let r = store
+                .install(&bytes, &sig)
+                .map_err(|e| anyhow::anyhow!("{e}; the catalog in use is unchanged"))?;
+            if !r.changed {
+                println!("agent catalog {} is already installed", r.serial);
+                return Ok(());
+            }
+            println!("installed agent catalog {}", r.serial);
+            for c in &r.changes {
+                println!("  {c}");
+            }
+            println!(
+                "New hosts for a credential apply only after you approve them at the next `agentd up`; \
+                 other changes apply at the next `agentd up`."
+            );
+            Ok(())
+        }
+        Some(CatalogCommand::Keygen { out }) => {
+            let (pk8, public) = agentd_catalog::keygen()?;
+            let mut f = fs::OpenOptions::new();
+            f.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut f, 0o600);
+            f.open(&out)
+                .with_context(|| format!("creating {}", out.display()))?
+                .write_all(&pk8)?;
+            println!("wrote {} (keep it secret; never commit it)", out.display());
+            println!("public key: {public}");
+            Ok(())
+        }
+        Some(CatalogCommand::Sign { key, file }) => {
+            let pk8 = fs::read(&key).with_context(|| format!("reading {}", key.display()))?;
+            let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            agentd_catalog::Catalog::parse(&bytes)?;
+            let sig = agentd_catalog::sign(&pk8, &bytes)?;
+            let out = PathBuf::from(format!("{}.sig", file.display()));
+            fs::write(&out, format!("{sig}\n"))?;
+            println!(
+                "wrote {} (public key {})",
+                out.display(),
+                agentd_catalog::public_key(&pk8)?
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Canonical path of the agent.yaml a lifecycle command acts on.
@@ -484,9 +648,21 @@ fn cmd_init(dir: &Path, agent: &str, force: bool, print: bool) -> Result<()> {
     if !dir.is_dir() {
         bail!("{} is not a directory", dir.display());
     }
-    let profile = init::agent(agent).expect("clap restricts agent names");
+    let user = LocalUser::load();
+    let catalog = &user.catalog.catalog;
+    let profile = catalog.agent(agent).with_context(|| {
+        format!(
+            "unknown agent '{agent}' (known: {}; see `agentd catalog`)",
+            catalog
+                .agents
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })?;
     let detection = init::detect(dir);
-    let text = init::render(&detection, profile);
+    let text = init::render(&detection, agent, profile);
     // Never write a file we would reject ourselves.
     agentd_spec::resolve(&text, None).context("generated agent.yaml failed validation (bug)")?;
 
@@ -520,12 +696,9 @@ fn cmd_init(dir: &Path, agent: &str, force: bool, print: bool) -> Result<()> {
         found.extend(detection.frameworks.iter().cloned());
         println!("  detected: {}", found.join(", "));
     }
-    println!("  agent: {}", profile.name);
-    if agentd_spec::auth::for_agent(profile.name).is_some() {
-        println!(
-            "  sign in once (per user, not in this file): agentd auth connect {}",
-            profile.name
-        );
+    println!("  agent: {agent}");
+    if !profile.credentials.is_empty() {
+        println!("  sign in once (per user, not in this file): agentd auth connect {agent}");
     }
     Ok(())
 }

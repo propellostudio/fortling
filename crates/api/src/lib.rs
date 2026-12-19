@@ -82,6 +82,9 @@ pub struct AuthCredential {
     pub how: String,
     /// A value is stored in the keychain.
     pub stored: bool,
+    /// The only hosts this credential is sent to (once approved).
+    #[serde(default)]
+    pub hosts: Vec<String>,
 }
 
 /// An agent's sign-in (`GET /v1/auth`).
@@ -93,8 +96,12 @@ pub struct AgentAuthStatus {
     pub credentials: Vec<AuthCredential>,
     /// The credential in use; `None`: not connected.
     pub selected: Option<String>,
-    /// Hosts the credential is sent to (and only these).
+    /// Hosts the selected (else the first) credential is sent to, and only these.
     pub hosts: Vec<String>,
+    /// Hosts an agent catalog update adds for the selected credential; they
+    /// are not used until approved at `agentd up` (or by connecting again).
+    #[serde(default)]
+    pub pending_hosts: Vec<String>,
 }
 
 /// Body of `PUT /v1/auth/{agent}`. `credential: None` disconnects (the stored

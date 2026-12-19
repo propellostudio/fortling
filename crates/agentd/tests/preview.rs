@@ -91,6 +91,7 @@ async fn env(preview_yaml: &str) -> Env {
             proxy_image: "agentd-proxy:test".into(),
             secrets: Arc::new(MemoryStore::default()),
             test_upstream_roots_pem: None,
+            catalog_keys: vec![],
         },
         reg,
     )

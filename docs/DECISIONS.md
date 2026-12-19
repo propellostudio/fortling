@@ -751,3 +751,83 @@ field for the result. `agentd auth connect` does the same in the CLI.
   agent" in the app); running agents keep the old placeholder until then.
 - Repos with their own entry for the agent's credential keep managing it
   themselves; the app does not offer to migrate them.
+
+## D51. The agent catalog is one data file, signed, updated apart from agentd
+
+Until M5.6 what agentd knew about each agent was compiled into three places:
+`agentd init` (command, env), the CLI layers (npm package, binary) and sign-in
+(credentials, keychain items, hosts). Adding an agent or changing a host meant
+an agentd release. Now one entry per agent in `catalog/agents.json` holds all
+of it (`crates/catalog`, docs/CATALOG.md), and every user of it (init, images,
+sign-in, the app) reads the effective catalog:
+
+1. the built-in catalog compiled into agentd;
+2. replaced by an installed update (`<state>/catalog/update.json`) only if it
+   verifies against a trusted Ed25519 key compiled into agentd and has a
+   higher `serial` than the built-in one;
+3. then whole-agent entries from the user's `<state>/catalog/local.json`.
+
+`agentd catalog update <file|https url>` verifies before it writes: an
+unsigned, wrongly signed, tampered, invalid or not-newer catalog is refused and
+the one in use stays. The signed bytes and their signature are stored together
+in one file (one rename), and verified again at every load; a file that no
+longer verifies is ignored with a warning (shown by `up`) and the built-in
+catalog is used. A `serial` that must grow stops a replay of an older signed
+catalog. `format` lets a later agentd change the file; this one refuses formats
+it does not know rather than guessing.
+
+Signed rather than pinned by hash: a pinned hash would have to ship in agentd,
+which is the release this milestone avoids. The signing key is kept offline by
+the maintainers; `ring` (already in the tree through rustls) verifies, so no new
+dependency or license. `agentd catalog keygen` and `sign` are hidden maintainer
+commands.
+
+The update runs in the CLI, not the daemon: the daemon reads the catalog afresh
+at every operation, so it needs no new endpoint and no network access of its
+own. A URL is fetched over HTTPS with the public roots the proxy already
+bundles; the signature, not TLS, is what makes it trustworthy.
+
+Values that reach a Dockerfile or a starter `agent.yaml` (agent names, npm
+package names, binaries, env values) are validated strictly, and checked again
+where the Dockerfile is written. Hosts must be exact names (no wildcards), and
+credentials can only point at `keychain://agentd/<name>` items.
+
+## D52. A catalog cannot widen where a credential goes without the user
+
+The catalog decides which hosts get the user's credential, so a catalog change
+must not be able to send it somewhere new on its own, signed or not. Approval
+is per stored value (the keychain item), in `settings.json` under
+`approved_hosts`:
+
+- hosts in the built-in catalog are approved (they shipped with the agentd the
+  user installed);
+- connecting or switching a credential approves the hosts shown for it (the
+  CLI prints them; the app's Connect panel lists them);
+- otherwise a host a catalog update or `local.json` adds to a credential is
+  *held*: the user layer binds the secret to the approved hosts only and does
+  not add the new host to egress. `agentd up` (CLI prompt or the app's approval
+  dialog) lists it as a widening change, `agent catalog: <agent> sign-in (ENV):
+  + host`, and the approval digest covers it. Approving records it.
+
+Start-up hosts (`egress`, used without the credential) apply at the next `up`
+like any other user-layer egress change, without approval. A credential whose
+hosts all moved to unapproved ones is not injected at all until approved.
+
+## D53. Agent CLI images are tagged by their Dockerfile's hash
+
+The layer tag was `<version>-<base>-<base hash>`. The npm package now comes from
+data, so the tag ends in a hash of the whole layer Dockerfile (which names the
+base tag and the package), and the session's image key includes the package
+and binary. A catalog that moves an agent to another package builds a new
+image at the next `up` instead of reusing the old one. Existing installs
+rebuild their agent layer once after upgrading.
+
+## M5.6 known limits
+
+- There is no default update URL yet: `agentd catalog update` takes a file or
+  an https:// URL, with the signature at `<source>.sig`. Publishing a catalog
+  (where, and who holds the key) is a release decision (docs/CATALOG.md).
+- One trusted key, no rotation or revocation list beyond shipping a new agentd.
+- The app shows held hosts in the approval dialog and Connect panel, but has no
+  catalog view or update button; that is the CLI's.
+- Every catalog agent is installed from npm.

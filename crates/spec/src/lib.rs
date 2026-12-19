@@ -5,13 +5,15 @@
 //! - the built-in presets ([`presets`]),
 //! - the layered merge (preset → file → profile → user sign-in) with per-field
 //!   provenance ([`merge`]),
-//! - each built-in agent's credential and the per-user choice of it ([`auth`]),
+//! - each agent's credential (from the agent catalog) and the per-user choice
+//!   of it ([`auth`]),
 //! - the typed, fully-resolved model ([`model`]),
 //! - repo inspection and the starter file written by `agentd init` ([`init`]).
 //!
 //! It has no I/O beyond reading the repo for `init`, and no runtime dependencies.
 
 pub mod auth;
+pub use agentd_catalog as catalog;
 pub mod error;
 pub use agentd_hostmatch as host;
 pub mod init;
@@ -47,7 +49,7 @@ pub fn resolve(
 pub fn resolve_for(
     text: &str,
     profile: Option<&str>,
-    user: Option<&auth::UserSettings>,
+    user: Option<auth::User<'_>>,
 ) -> Result<(Resolved, ResolvedSpec, Vec<String>), Error> {
     let file = parse_and_validate(text)?;
     let resolved = merge::resolve_for(&file, profile, user)?;

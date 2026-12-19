@@ -25,7 +25,8 @@ use agentd_driver::{
 use agentd_policy::{Change, Direction};
 use agentd_secrets::{SecretRef, SecretStore, SecretValue};
 use agentd_spec::ResolvedSpec;
-use agentd_spec::auth::{self, UserSettings};
+use agentd_spec::auth::{self, User, UserSettings};
+use agentd_spec::catalog;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -48,6 +49,8 @@ pub struct Config {
     pub secrets: Arc<dyn SecretStore>,
     /// Tests only: extra roots the proxies trust for upstream TLS.
     pub test_upstream_roots_pem: Option<String>,
+    /// Tests only: extra keys trusted to sign agent catalog updates.
+    pub catalog_keys: Vec<[u8; 32]>,
 }
 
 /// The default proxy image: built locally from this repository, never pulled.
@@ -129,7 +132,21 @@ pub struct Daemon {
 
 /// Digest of a resolved spec, used to bind an approval to exactly what was shown.
 pub fn spec_digest(spec: &ResolvedSpec, profile: Option<&str>) -> String {
-    let json = serde_json::to_vec(&(spec, profile)).expect("spec serializes");
+    approval_digest(spec, profile, None)
+}
+
+/// As [`spec_digest`], also covering credential hosts from the catalog that
+/// the approval would accept.
+fn approval_digest(
+    spec: &ResolvedSpec,
+    profile: Option<&str>,
+    catalog: Option<&auth::Unapproved>,
+) -> String {
+    let json = match catalog {
+        None => serde_json::to_vec(&(spec, profile)),
+        Some(u) => serde_json::to_vec(&(spec, profile, u)),
+    }
+    .expect("spec serializes");
     Sha256::digest(&json)
         .iter()
         .take(16)
@@ -389,10 +406,19 @@ impl Daemon {
         // layered on afterwards and needs no approval (M5.5).
         let (_, repo_spec, _) = agentd_spec::resolve(&text, req.profile.as_deref())
             .map_err(|e| UpError::Invalid(anyhow!(e)))?;
-        let settings = self.user_settings().map_err(UpError::Invalid)?;
-        let (_, spec, spec_warnings) =
-            agentd_spec::resolve_for(&text, req.profile.as_deref(), Some(&settings))
-                .map_err(|e| UpError::Invalid(anyhow!(e)))?;
+        let mut settings = self.user_settings().map_err(UpError::Invalid)?;
+        let loaded = self.catalog();
+        // Hosts a catalog update adds to where the user's credential goes are
+        // approved here too, with the repo's changes (M5.6). Not asked when
+        // the repo defines that secret itself (the user layer then adds none).
+        let unapproved = auth::unapproved(
+            &repo_spec.agent.name,
+            User {
+                settings: &settings,
+                catalog: &loaded.catalog,
+            },
+        )
+        .filter(|u| !repo_spec.secrets.contains_key(&u.env));
         let id = agentd_api::session_id(&spec_path);
 
         let existing = self
@@ -405,8 +431,11 @@ impl Daemon {
             .as_ref()
             .map(|r| r.approved().clone())
             .unwrap_or_else(agentd_policy::baseline);
-        let changes = agentd_policy::diff(&approved, &repo_spec);
-        let digest = spec_digest(&repo_spec, req.profile.as_deref());
+        let mut changes = agentd_policy::diff(&approved, &repo_spec);
+        if let Some(u) = &unapproved {
+            changes.extend(catalog_changes(u));
+        }
+        let digest = approval_digest(&repo_spec, req.profile.as_deref(), unapproved.as_ref());
         if agentd_policy::needs_approval(&changes)
             && req.approve.as_deref() != Some(digest.as_str())
         {
@@ -416,6 +445,21 @@ impl Daemon {
                 digest,
             }));
         }
+        if let Some(u) = &unapproved {
+            settings.approve(&u.keychain, &u.hosts);
+            self.save_settings(&settings).map_err(UpError::Failed)?;
+            tracing::info!(agent = %u.agent, hosts = ?u.hosts, "approved catalog hosts for {}", u.keychain);
+        }
+        let (_, spec, mut spec_warnings) = agentd_spec::resolve_for(
+            &text,
+            req.profile.as_deref(),
+            Some(User {
+                settings: &settings,
+                catalog: &loaded.catalog,
+            }),
+        )
+        .map_err(|e| UpError::Invalid(anyhow!(e)))?;
+        spec_warnings.extend(loaded.warnings.iter().cloned());
 
         let driver = self
             .driver(&spec.runtime.driver)
@@ -427,6 +471,7 @@ impl Daemon {
         let image = images::resolve(
             driver.as_ref(),
             &spec,
+            &loaded.catalog,
             &self.versions,
             &mut build_actions,
             &mut image_warnings,
@@ -583,14 +628,27 @@ impl Daemon {
         Ok(())
     }
 
-    /// Every built-in agent's sign-in: the choice, and which values are stored.
+    /// The effective agent catalog (built-in, signed update, local file).
+    pub fn catalog(&self) -> catalog::Loaded {
+        let l =
+            catalog::Store::with_keys(&self.cfg.state_dir, self.cfg.catalog_keys.clone()).load();
+        for w in &l.warnings {
+            tracing::warn!("{w}");
+        }
+        l
+    }
+
+    /// Every catalog agent's sign-in: the choice, and which values are stored.
     pub async fn auth(&self) -> Result<Vec<agentd_api::AgentAuthStatus>> {
         let settings = self.user_settings()?;
+        let catalog = self.catalog().catalog;
         let store = self.cfg.secrets.clone();
         tokio::task::spawn_blocking(move || {
-            auth::AGENTS
+            catalog
+                .agents
                 .iter()
-                .map(|a| auth_status(store.as_ref(), &settings, a))
+                .filter(|(_, a)| !a.credentials.is_empty())
+                .map(|(name, a)| auth_status(store.as_ref(), &settings, &catalog, name, a))
                 .collect()
         })
         .await
@@ -604,23 +662,30 @@ impl Daemon {
         agent: &str,
         update: agentd_api::AuthUpdate,
     ) -> Result<agentd_api::AgentAuthStatus> {
-        let a = auth::for_agent(agent).ok_or_else(|| {
-            anyhow!(
-                "'{agent}' has no built-in sign-in (known: {})",
-                auth::AGENTS
-                    .iter()
-                    .map(|a| a.agent)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })?;
+        let catalog = self.catalog().catalog;
+        let a = catalog
+            .agent(agent)
+            .filter(|a| !a.credentials.is_empty())
+            .ok_or_else(|| {
+                anyhow!(
+                    "'{agent}' has no sign-in in the agent catalog (known: {})",
+                    catalog
+                        .agents
+                        .iter()
+                        .filter(|(_, a)| !a.credentials.is_empty())
+                        .map(|(n, _)| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?
+            .clone();
         let cred = match &update.credential {
             Some(id) => Some(a.credential(id).ok_or_else(|| {
                 anyhow!(
                     "{agent} has no credential '{id}' (known: {})",
                     a.credentials
                         .iter()
-                        .map(|c| c.id)
+                        .map(|c| c.id.as_str())
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
@@ -637,18 +702,30 @@ impl Daemon {
                 );
             }
             let r: SecretRef = cred.keychain.parse()?;
+            if !matches!(r, SecretRef::Keychain { .. }) {
+                bail!("{} is not a keychain item", cred.keychain);
+            }
             tokio::task::spawn_blocking(move || store.set(&r, &SecretValue::new(value))).await??;
         }
         let mut settings = self.user_settings()?;
         match cred {
-            Some(c) => settings.auth.insert(agent.into(), c.id.into()),
-            None => settings.auth.remove(agent),
+            // Choosing a credential approves the hosts shown for it.
+            Some(c) => {
+                settings.auth.insert(agent.into(), c.id.clone());
+                settings.approve(&c.keychain, &c.hosts);
+            }
+            None => {
+                settings.auth.remove(agent);
+            }
         };
         self.save_settings(&settings)?;
         let store = self.cfg.secrets.clone();
-        tokio::task::spawn_blocking(move || auth_status(store.as_ref(), &settings, a))
-            .await
-            .map_err(Into::into)
+        let name = agent.to_string();
+        tokio::task::spawn_blocking(move || {
+            auth_status(store.as_ref(), &settings, &catalog, &name, &a)
+        })
+        .await
+        .map_err(Into::into)
     }
 
     /// The driver for agentd's own tool runs and builds outside a session.
@@ -672,15 +749,15 @@ impl Daemon {
             None
         };
         let mut out = vec![];
-        for a in images::AGENTS {
+        for (name, a) in &self.catalog().catalog.agents {
             let latest = match &driver {
                 Some(d) => Some(images::latest(d.as_ref(), "node-24", a).await?),
                 None => None,
             };
             out.push(agentd_api::AgentInfo {
-                name: a.name.into(),
-                package: a.package.into(),
-                current: self.versions.current(a.name),
+                name: name.clone(),
+                package: a.npm.clone(),
+                current: self.versions.current(name),
                 latest,
             });
         }
@@ -695,10 +772,16 @@ impl Daemon {
         name: &str,
         version: Option<String>,
     ) -> Result<agentd_api::AgentUpdated> {
-        let agent = images::agent_cli(name).ok_or_else(|| {
+        let catalog = self.catalog().catalog;
+        let agent = catalog.agent(name).ok_or_else(|| {
             anyhow!(
                 "unknown agent '{name}' (known: {})",
-                images::AGENTS.map(|a| a.name).join(", ")
+                catalog
+                    .agents
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         })?;
         let driver = self.tool_driver()?;
@@ -729,11 +812,11 @@ impl Daemon {
             {
                 actions.push(format!("built image base/{base}"));
             }
-            let req = images::agent_build(base, agent, &version)?;
+            let req = images::agent_build(base, name, agent, &version)?;
             if driver
                 .build_image(&req)
                 .await
-                .with_context(|| format!("installing {} {version}", agent.package))?
+                .with_context(|| format!("installing {} {version}", agent.npm))?
             {
                 actions.push(format!("installed {name} {version} on base/{base}"));
             }
@@ -742,7 +825,7 @@ impl Daemon {
         Ok(agentd_api::AgentUpdated {
             agent: agentd_api::AgentInfo {
                 name: name.into(),
-                package: agent.package.into(),
+                package: agent.npm.clone(),
                 current: Some(version),
                 latest: None,
             },
@@ -1008,12 +1091,14 @@ impl Daemon {
                 let host = self.host_context(driver.as_ref()).await?;
                 let p = self.prepare(&r.id, &r.applied, &r.placeholders).await?;
                 let image = match &r.image {
-                    Some(i) if i.key == images::key(&r.applied) => i.clone(),
+                    // The image resolved at `up` is part of what was applied.
+                    Some(i) => i.clone(),
                     // Records from before M5: resolve (and build) now.
-                    _ => {
+                    None => {
                         let i = images::resolve(
                             driver.as_ref(),
                             &r.applied,
+                            &self.catalog().catalog,
                             &self.versions,
                             &mut vec![],
                             &mut vec![],
@@ -1077,10 +1162,17 @@ impl Daemon {
                 return Ok(());
             }
         };
+        let catalog = self.catalog().catalog;
         let resolved = self.user_settings().and_then(|settings| {
             let (_, repo, _) = agentd_spec::resolve(&text, r.profile.as_deref())?;
-            let (_, full, _) =
-                agentd_spec::resolve_for(&text, r.profile.as_deref(), Some(&settings))?;
+            let (_, full, _) = agentd_spec::resolve_for(
+                &text,
+                r.profile.as_deref(),
+                Some(User {
+                    settings: &settings,
+                    catalog: &catalog,
+                }),
+            )?;
             Ok((repo, full))
         });
         let (repo_spec, spec) = match resolved {
@@ -1118,7 +1210,7 @@ impl Daemon {
         // A different image or agent CLI means building and recreating: that
         // waits for `agentd up`, like other changes that restart the agent.
         let image = match &r.image {
-            Some(i) if i.key == images::key(&spec) => i.clone(),
+            Some(i) if i.key == images::key(&spec, &catalog) => i.clone(),
             _ => {
                 s.pending = Some(Pending {
                     reason: PendingReason::NeedsRestart,
@@ -1176,28 +1268,57 @@ impl Daemon {
 fn auth_status(
     store: &dyn SecretStore,
     settings: &UserSettings,
-    a: &auth::AgentAuth,
+    catalog: &catalog::Catalog,
+    name: &str,
+    a: &catalog::Agent,
 ) -> agentd_api::AgentAuthStatus {
+    let selected = settings.credential(catalog, name);
+    let shown = selected.or(a.credentials.first());
+    let pending = auth::unapproved(name, User { settings, catalog })
+        .map(|u| u.hosts)
+        .unwrap_or_default();
     agentd_api::AgentAuthStatus {
-        agent: a.agent.into(),
-        label: a.label.into(),
+        agent: name.into(),
+        label: a.label.clone(),
         credentials: a
             .credentials
             .iter()
             .map(|c| agentd_api::AuthCredential {
-                id: c.id.into(),
-                label: c.label.into(),
-                env: c.env.into(),
-                how: c.how.into(),
+                id: c.id.clone(),
+                label: c.label.clone(),
+                env: c.env.clone(),
+                how: c.how.clone(),
                 stored: c
                     .keychain
                     .parse::<SecretRef>()
                     .is_ok_and(|r| store.get(&r).is_ok()),
+                hosts: c.hosts.clone(),
             })
             .collect(),
-        selected: settings.credential(a.agent).map(|c| c.id.to_string()),
-        hosts: a.secret_hosts.iter().map(|h| h.to_string()).collect(),
+        selected: selected.map(|c| c.id.clone()),
+        hosts: shown
+            .map(|c| {
+                c.hosts
+                    .iter()
+                    .filter(|h| !pending.contains(h))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default(),
+        pending_hosts: pending,
     }
+}
+
+/// Approval lines for credential hosts a catalog update adds.
+fn catalog_changes(u: &auth::Unapproved) -> Vec<Change> {
+    u.hosts
+        .iter()
+        .map(|h| Change {
+            field: format!("agent catalog: {} sign-in ({})", u.agent, u.env),
+            summary: format!("+ {h} (your credential would also be sent here)"),
+            direction: Direction::Widen,
+        })
+        .collect()
 }
 
 /// Move the sandbox to `desired`: create, update in place, or recreate.

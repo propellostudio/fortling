@@ -42,7 +42,7 @@
       "additionalProperties": false,
       "properties": {
         "name": {
-          "description": "Which agent CLI runs in the terminal. Known names get sensible defaults; 'custom' requires command.",
+          "description": "Which agent CLI runs in the terminal. Names from the agent catalog (`agentd catalog`) get their CLI installed and the user's sign-in; 'custom' requires command.",
           "type": "string",
           "examples": ["claude-code", "codex", "gemini-cli", "opencode", "custom"]
         },

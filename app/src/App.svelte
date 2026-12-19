@@ -191,7 +191,7 @@
           <h2>Connect {auth.label}</h2>
           <p>
             Your credential is kept in this computer's keychain and used for every repo that runs {auth.label}. The
-            sandbox only sees a placeholder; the real value is sent only to {auth.hosts.join(", ")}.
+            sandbox only sees a placeholder; the real value is sent only to {(chosen?.hosts ?? auth.hosts).join(", ")}.
           </p>
           {#each auth.credentials as c}
             <label class="choice">
@@ -216,7 +216,11 @@
         </form>
       {:else if approval}
         <div class="approval" role="dialog" aria-label="Approve access">
-          <h2>This agent.yaml asks for more access</h2>
+          <h2>
+            {approval.changes.filter((c) => c.direction === "widen").every((c) => c.field.startsWith("agent catalog:"))
+              ? "An agent catalog update asks to send your credential to a new host"
+              : "This agent.yaml asks for more access"}
+          </h2>
           <p>Review what the sandbox would be allowed to do before starting it.</p>
           <ul>
             {#each approval.changes as c}

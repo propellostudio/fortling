@@ -38,6 +38,7 @@ fn env(yaml: &str) -> Env {
             proxy_image: "agentd-proxy:test".into(),
             secrets: store.clone(),
             test_upstream_roots_pem: None,
+            catalog_keys: vec![],
         },
         reg,
     )

@@ -18,8 +18,11 @@ state the file does not.
 
 ```
 schema/agent.schema.json     Published JSON Schema (draft 2020-12)
+catalog/agents.json          The built-in agent catalog (compiled into agentd)
 crates/
   hostmatch/                 Host pattern matching (shared by spec checks and the proxy)
+  catalog/                   agentd-catalog: the agent catalog (format, validation,
+                             Ed25519 signatures, built-in + update + local; D51)
   spec/                      agentd-spec: parse, validate, merge+provenance, model, init
   driver/                    SandboxDriver trait, types, Registry, /proc/net/tcp parser;
                              no runtime libraries
@@ -47,6 +50,7 @@ crates/
     src/preview.rs           port selection, the Host-routed preview server on
                              127.0.0.1:7770, host rewrite, WebSocket pass-through (D43)
     src/lifecycle.rs         up/status/stop/down/exec/attach/logs commands
+    src/fetch.rs             HTTPS GET for `agentd catalog update <url>`
 app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/backend.ts         The only module that talks to the host (IPC today,
                              daemon HTTP for the future web console)
@@ -159,6 +163,23 @@ app can offer "Update to X" and "Restart agent to use X" (D46–D48).
 The proxy swaps the placeholder for the real value only on requests to
 `api.anthropic.com`, as for any secret (D49, D50).
 
+## Agent catalog (built, M5.6)
+
+```
+ catalog/agents.json (compiled in, trusted)
+   └─ replaced by <state>/catalog/update.json   if signed by a trusted key and serial is higher
+        └─ plus <state>/catalog/local.json        whole agents, the user's own
+             = effective catalog  ── read afresh by: agentd init · images (npm, bin)
+                                                     · sign-in user layer · GET /v1/auth · the app
+ agentd catalog update <file|url>: verify → validate → serial newer? → one atomic write
+```
+
+Each agent: `label`, `command`, `env` (for `init`), `npm`, `bin` (the CLI
+layer), `egress` (start-up hosts, no credential), `credentials[]` (`id`,
+`env`, `keychain`, `hosts`, ...). A credential host not in the built-in
+catalog is held until the user approves it for that keychain item: the secret
+is bound to approved hosts only, and `up` asks (D51–D53, docs/CATALOG.md).
+
 ## The spec pipeline (built)
 
 ```
@@ -268,6 +289,11 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
 - `testdata/preview-ipc-probe/`: the manual M4 security check in the desktop app.
 - `scripts/test-vm/check-app.sh`: clippy and tests for the Tauri backend in a
   throwaway Linux build container on the test VM.
+- `crates/catalog` unit tests and `crates/agentd/tests/catalog.rs`: **M5.6**
+  against the fake driver: a signed update adds an agent (CLI layer, sign-in)
+  and a start-up host; a new credential host waits for approval at `up`; a
+  tampered, foreign-key or older catalog is refused and the last good one
+  stays; an installed file edited on disk is ignored with a warning.
 - `crates/agentd/tests/lifecycle.rs`: the M1 acceptance check through the real CLI
   and daemon processes, against the fake driver and (when reachable) Docker, plus
   the gVisor tier. `AGENTD_REQUIRE_DOCKER=1` / `AGENTD_REQUIRE_GVISOR=1` make

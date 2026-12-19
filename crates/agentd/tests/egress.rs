@@ -47,6 +47,7 @@ fn new_daemon(
             proxy_image: "agentd-proxy:test".into(),
             secrets: store,
             test_upstream_roots_pem: None,
+            catalog_keys: vec![],
         },
         reg,
     )

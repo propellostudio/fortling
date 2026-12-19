@@ -44,41 +44,7 @@ pub struct Detection {
     pub registries: Vec<String>,
 }
 
-/// An agent we know how to configure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentProfile {
-    pub name: &'static str,
-    pub command: &'static str,
-    /// Plain env vars that keep the agent from phoning home beyond its API.
-    pub env: &'static [(&'static str, &'static str)],
-}
-
-pub const AGENTS: &[AgentProfile] = &[
-    AgentProfile {
-        name: "claude-code",
-        command: "claude",
-        env: &[("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")],
-    },
-    AgentProfile {
-        name: "codex",
-        command: "codex",
-        env: &[],
-    },
-    AgentProfile {
-        name: "gemini-cli",
-        command: "gemini",
-        env: &[],
-    },
-    AgentProfile {
-        name: "opencode",
-        command: "opencode",
-        env: &[],
-    },
-];
-
-pub fn agent(name: &str) -> Option<&'static AgentProfile> {
-    AGENTS.iter().find(|a| a.name == name)
-}
+use crate::catalog::Agent;
 
 fn exists(dir: &Path, name: &str) -> bool {
     dir.join(name).exists()
@@ -148,8 +114,8 @@ pub fn detect(dir: &Path) -> Detection {
     d
 }
 
-/// Render the starter `agent.yaml`.
-pub fn render(d: &Detection, agent: &AgentProfile) -> String {
+/// Render the starter `agent.yaml` for agent `name`, as the catalog describes it.
+pub fn render(d: &Detection, name: &str, agent: &Agent) -> String {
     let primary = d.stacks.first().copied().unwrap_or(Stack::Node);
     let mut detected: Vec<String> = d.stacks.iter().map(|s| s.label().to_string()).collect();
     detected.extend(d.frameworks.iter().cloned());
@@ -182,7 +148,11 @@ pub fn render(d: &Detection, agent: &AgentProfile) -> String {
         format!("\n{items}")
     };
 
-    let mut env: Vec<(&str, &str)> = agent.env.to_vec();
+    let mut env: Vec<(&str, &str)> = agent
+        .env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     if d.frameworks.iter().any(|f| f == "Next.js") {
         env.push(("NEXT_TELEMETRY_DISABLED", "1"));
     }
@@ -206,7 +176,7 @@ preset: standard        # strict | standard | open
 
 agent:
   name: {name}
-  command: ["{command}"]
+  command: {command}
 {env}
 # Lines commented out below show what the preset sets. Uncomment one to pin
 # it here; anything you leave commented follows the preset.
@@ -242,8 +212,7 @@ profiles:
   # ci:
   #   network: {{ egress: {{ allow: [registry.npmjs.org] }} }}
 "#,
-        name = agent.name,
-        command = agent.command,
+        command = serde_json::to_string(&agent.command).expect("strings serialize"),
         image = primary.image(),
     )
 }
@@ -258,6 +227,14 @@ mod tests {
             fs::write(dir.path().join(name), body).unwrap();
         }
         dir
+    }
+
+    fn agent(name: &str) -> Option<&'static Agent> {
+        crate::catalog::builtin().agent(name)
+    }
+
+    fn render(d: &Detection, name: &str) -> String {
+        super::render(d, name, agent(name).unwrap())
     }
 
     fn assert_valid(text: &str) -> crate::ResolvedSpec {
@@ -275,7 +252,7 @@ mod tests {
         let d = detect(dir.path());
         assert_eq!(d.stacks, vec![Stack::Node]);
         assert_eq!(d.frameworks, vec!["Next.js"]);
-        let text = render(&d, agent("claude-code").unwrap());
+        let text = render(&d, "claude-code");
         let spec = assert_valid(&text);
         assert_eq!(spec.runtime.image, "base/node-24");
         // The agent's own host and credential come from the user's sign-in.
@@ -285,7 +262,11 @@ mod tests {
         let mut user = crate::auth::UserSettings::default();
         user.auth
             .insert("claude-code".into(), "subscription".into());
-        let (_, signed_in, _) = crate::resolve_for(&text, None, Some(&user)).unwrap();
+        let u = crate::auth::User {
+            settings: &user,
+            catalog: crate::catalog::builtin(),
+        };
+        let (_, signed_in, _) = crate::resolve_for(&text, None, Some(u)).unwrap();
         assert_eq!(
             signed_in.network.egress.allow,
             [
@@ -304,7 +285,7 @@ mod tests {
     #[test]
     fn python_and_go_repos() {
         let py = detect(repo(&[("pyproject.toml", "[project]\nname='x'\n")]).path());
-        let spec = assert_valid(&render(&py, agent("codex").unwrap()));
+        let spec = assert_valid(&render(&py, "codex"));
         assert_eq!(spec.runtime.image, "base/python-3.13");
         assert!(
             spec.network
@@ -315,14 +296,14 @@ mod tests {
         assert_eq!(spec.agent.command, ["codex"]);
 
         let go = detect(repo(&[("go.mod", "module x\n\ngo 1.25\n")]).path());
-        let spec = assert_valid(&render(&go, agent("gemini-cli").unwrap()));
+        let spec = assert_valid(&render(&go, "gemini-cli"));
         assert_eq!(spec.runtime.image, "base/go-1.25");
         assert!(spec.agent.env.is_empty());
     }
 
     #[test]
     fn an_empty_repo_renders_an_empty_allow_list() {
-        let spec = assert_valid(&render(&Detection::default(), agent("codex").unwrap()));
+        let spec = assert_valid(&render(&Detection::default(), "codex"));
         assert!(spec.network.egress.allow.is_empty());
     }
 
@@ -337,7 +318,7 @@ mod tests {
             .path(),
         );
         assert_eq!(both.stacks, vec![Stack::Node, Stack::Go]);
-        let text = render(&both, agent("opencode").unwrap());
+        let text = render(&both, "opencode");
         assert!(text.contains("Also detected: Go"));
         let spec = assert_valid(&text);
         assert!(
@@ -356,9 +337,7 @@ mod tests {
         let empty = detect(repo(&[]).path());
         assert!(empty.stacks.is_empty());
         assert_eq!(
-            assert_valid(&render(&empty, agent("claude-code").unwrap()))
-                .runtime
-                .image,
+            assert_valid(&render(&empty, "claude-code")).runtime.image,
             "base/node-24"
         );
     }
@@ -372,7 +351,7 @@ mod tests {
 
     #[test]
     fn switching_preset_takes_effect() {
-        let text = render(&Detection::default(), agent("claude-code").unwrap());
+        let text = render(&Detection::default(), "claude-code");
         let strict = text.replace("preset: standard", "preset: strict");
         let (r, spec, warnings) = crate::resolve(&strict, None).unwrap();
         assert_eq!(spec.runtime.isolation, crate::model::Isolation::Gvisor);
@@ -392,8 +371,10 @@ mod tests {
 
     #[test]
     fn every_agent_renders_valid() {
-        for a in AGENTS {
-            assert_valid(&render(&Detection::default(), a));
+        for (name, a) in &crate::catalog::builtin().agents {
+            let spec = assert_valid(&super::render(&Detection::default(), name, a));
+            assert_eq!(&spec.agent.name, name);
+            assert_eq!(spec.agent.command, a.command);
         }
     }
 }

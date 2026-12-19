@@ -1,0 +1,18 @@
+[package]
+name = "agentd-catalog"
+description = "The agent catalog: what agentd knows about each agent CLI, signed and updatable without an agentd release"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+ring = "0.17.14"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"

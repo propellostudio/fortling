@@ -468,7 +468,7 @@ mod tests {
             &crate::images::Resolved {
                 image: "agentd-test-image:1".into(),
                 local: true,
-                key: crate::images::key(&spec),
+                key: crate::images::key(&spec, agentd_spec::catalog::builtin()),
                 agent_version: None,
             },
         )

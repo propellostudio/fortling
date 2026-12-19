@@ -44,6 +44,8 @@ agentd stop | agentd down                      # stop (keep) or remove; home and
 agentd down --purge                            # also remove this repo's home and cache volumes
 agentd agents [--latest]                       # agent CLI versions (latest asks npm)
 agentd agents update claude-code               # install the latest; sessions switch at the next `up`
+agentd catalog                                 # the agents agentd knows (built-in or signed update)
+agentd catalog update <file|https url>         # install a signed catalog update (<source>.sig alongside)
 ```
 
 ## Develop
