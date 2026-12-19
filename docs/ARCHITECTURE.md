@@ -59,6 +59,9 @@ app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/Terminal.svelte    xterm.js agent terminal (untrusted output; D38)
   src/lib/Preview.svelte     preview pane: tabs per port, the box the preview webview covers
   src/lib/Activity.svelte    activity drawer: the session log, filters, "allow this host"
+  src/lib/Settings.svelte    settings drawer: agent.yaml form per scope (base / profile), diff, save
+  src/lib/settingsForm.ts    the form's model: fields from the JSON Schema, text ⇄ values, changes
+  tests/settingsForm.test.ts its tests (`npm test`, node --test)
   src-tauri/                 Tauri backend: a daemon client over the Unix socket;
                              commands allowlisted in build.rs + capabilities (D37)
     src/preview.rs           the IPC-less preview child webview (D44)
@@ -321,6 +324,12 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
   files, blocked/allowed requests, secret names), and "allow this host" as a
   one-line edit applied after approval. `crates/spec/src/edit.rs` covers the
   edit on block, flow, empty and missing lists.
+- `crates/spec/src/settings.rs`: **M7** comment-preserving field edits: scalars
+  keep their line and comment, block lists keep the items that stay, commented
+  template lines are uncommented in place, flow sections become blocks; every
+  schema field set and removed on three file layouts, each result re-parsed
+  and compared. `app/tests/settingsForm.test.ts`: the generated form (fields
+  per schema type, profile scope, `+` keys, parsing, change collection).
 - `crates/agentd/tests/activity_docker.rs`: **M6 acceptance** against Docker,
   runc and gVisor: a real `bash -c` in the sandbox shows up as exec + shell
   command + file + blocked + allowed request; `agentd allow` writes exactly

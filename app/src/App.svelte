@@ -9,6 +9,7 @@
   } from "./lib/backend";
   import Activity from "./lib/Activity.svelte";
   import Preview from "./lib/Preview.svelte";
+  import Settings from "./lib/Settings.svelte";
   import Terminal from "./lib/Terminal.svelte";
 
   let repo = $state("");
@@ -28,8 +29,15 @@
   let connecting = $state(false);
   let credential = $state("");
   let secret = $state("");
-  // Bottom drawer: the session's activity log, or the resolved spec.
-  let drawer = $state<"activity" | "spec">("activity");
+  // Bottom drawer: the session's activity log, the settings form, or the resolved spec.
+  let drawer = $state<"activity" | "settings" | "spec">("activity");
+
+  // After a settings save: apply it to a running session (widening changes
+  // ask for approval there), or just show the new resolved spec.
+  async function afterSettingsSaved() {
+    if (session) await start(null);
+    else view = await backend.resolveSpec(repo, profile || null).catch(() => null);
+  }
 
   /** The repo's agent sign-in, and whether Start must wait for Connect. */
   async function checkAuth(): Promise<boolean> {
@@ -263,6 +271,9 @@
       <button role="tab" aria-selected={drawer === "activity"} class:active={drawer === "activity"} onclick={() => (drawer = "activity")}
         >Activity</button
       >
+      <button role="tab" aria-selected={drawer === "settings"} class:active={drawer === "settings"} onclick={() => (drawer = "settings")}
+        >Settings</button
+      >
       <button role="tab" aria-selected={drawer === "spec"} class:active={drawer === "spec"} onclick={() => (drawer = "spec")}
         >Resolved spec</button
       >
@@ -277,6 +288,14 @@
         {/key}
       {:else}
         <p class="placeholder">Start a repository's agent to see what it does: commands, file changes, network requests.</p>
+      {/if}
+    {:else if drawer === "settings"}
+      {#if repo && view}
+        {#key repo}
+          <Settings {repo} profile={profile || null} onSaved={afterSettingsSaved} />
+        {/key}
+      {:else}
+        <p class="placeholder">Open a repository with an agent.yaml to edit its settings.</p>
       {/if}
     {:else if view}
       {#each view.warnings as w}
@@ -411,7 +430,8 @@
     flex-direction: column;
     min-height: 0;
   }
-  footer > :global(.activity) {
+  footer > :global(.activity),
+  footer > :global(.settings) {
     flex: 1;
   }
   .tabs {

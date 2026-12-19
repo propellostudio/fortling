@@ -25,6 +25,21 @@ export interface ResolvedView {
   warnings: string[];
 }
 
+/** M7: what the settings form is built from. */
+export interface SettingsView {
+  schema: Record<string, unknown>;
+  text: string;
+  file: Record<string, unknown> | null;
+  problem: string | null;
+  resolved: ResolvedView | null;
+}
+
+/** One field of agent.yaml to set, or to remove (`value` undefined/null → follow the preset). */
+export interface FieldChange {
+  path: string[];
+  value?: unknown;
+}
+
 export interface Change {
   field: string;
   summary: string;
@@ -149,6 +164,9 @@ export interface Backend {
   allowHostPreview(repo: string, profile: string | null, host: string): Promise<AllowPreview>;
   /** Write that change, if agent.yaml still reads `before`. */
   allowHostSave(repo: string, profile: string | null, host: string, before: string): Promise<void>;
+  settingsLoad(repo: string, profile: string | null): Promise<SettingsView>;
+  settingsPreview(before: string, changes: FieldChange[]): Promise<{ diff: DiffLine[] }>;
+  settingsSave(repo: string, before: string, changes: FieldChange[]): Promise<void>;
   terminalAttach(session: string, cols: number, rows: number, onEvent: (e: TermEvent) => void): Promise<number>;
   terminalInput(handle: number, data: Uint8Array): Promise<void>;
   terminalResize(handle: number, cols: number, rows: number): Promise<void>;
@@ -183,6 +201,9 @@ const tauriBackend: Backend = {
   sessionLog: (session, tail, category) => invoke<LogEntry[]>("session_log", { session, tail, category }),
   allowHostPreview: (repo, profile, host) => invoke<AllowPreview>("allow_host_preview", { repo, profile, host }),
   allowHostSave: (repo, profile, host, before) => invoke("allow_host_save", { repo, profile, host, before }),
+  settingsLoad: (repo, profile) => invoke<SettingsView>("settings_load", { repo, profile }),
+  settingsPreview: (before, changes) => invoke<{ diff: DiffLine[] }>("settings_preview", { before, changes }),
+  settingsSave: (repo, before, changes) => invoke("settings_save", { repo, before, changes }),
   terminalAttach: (session, cols, rows, onEvent) => {
     const onEventChannel = new Channel<TermEvent>();
     onEventChannel.onmessage = onEvent;
@@ -216,6 +237,9 @@ const unavailable: Backend = {
   sessionLog: noBackend,
   allowHostPreview: noBackend,
   allowHostSave: noBackend,
+  settingsLoad: noBackend,
+  settingsPreview: noBackend,
+  settingsSave: noBackend,
   terminalAttach: noBackend,
   terminalInput: noBackend,
   terminalResize: noBackend,

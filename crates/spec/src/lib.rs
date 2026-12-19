@@ -23,6 +23,7 @@ pub mod load;
 pub mod merge;
 pub mod model;
 pub mod presets;
+pub mod settings;
 
 pub use error::{Error, SchemaViolation};
 pub use host::matches_any as host_matches_any;

@@ -306,6 +306,73 @@ fn allow_host_save(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// What the settings form (M7) is built from.
+#[derive(Serialize)]
+struct SettingsView {
+    /// The JSON Schema the form is generated from.
+    schema: serde_json::Value,
+    /// agent.yaml as it is now; pass back to `settings_save`.
+    text: String,
+    /// agent.yaml parsed, or `None` when it does not validate (`problem` says why).
+    file: Option<serde_json::Value>,
+    problem: Option<String>,
+    /// The resolved spec for `profile`, with the layer that set each value.
+    resolved: Option<ResolvedView>,
+}
+
+#[tauri::command]
+fn settings_load(repo: String, profile: Option<String>) -> Result<SettingsView, String> {
+    let path = spec_path_of(&repo)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let schema = serde_json::from_str(agentd_spec::SCHEMA_JSON).map_err(|e| e.to_string())?;
+    let profile = profile.filter(|p| !p.is_empty());
+    let (file, problem) = match agentd_spec::load::parse_and_validate(&text) {
+        Ok(f) => (Some(f.raw), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
+    let resolved = file
+        .as_ref()
+        .and_then(|_| resolve_spec(repo.clone(), profile).ok());
+    Ok(SettingsView {
+        schema,
+        text,
+        file,
+        problem,
+        resolved,
+    })
+}
+
+#[derive(Serialize)]
+struct SettingsPreview {
+    diff: Vec<agentd_spec::edit::DiffLine>,
+}
+
+/// The agent.yaml diff `changes` would make to `before`. Nothing is written.
+#[tauri::command]
+fn settings_preview(
+    before: String,
+    changes: Vec<agentd_spec::settings::Change>,
+) -> Result<SettingsPreview, String> {
+    let after = agentd_spec::settings::apply(&before, &changes).map_err(|e| e.to_string())?;
+    Ok(SettingsPreview {
+        diff: agentd_spec::edit::diff(&before, &after, 2),
+    })
+}
+
+/// Apply `changes` to agent.yaml if it still reads `before` (the text the
+/// diff was shown for). The edit is recomputed here.
+#[tauri::command]
+fn settings_save(
+    repo: String,
+    before: String,
+    changes: Vec<agentd_spec::settings::Change>,
+) -> Result<(), String> {
+    let path = spec_path_of(&repo)?;
+    let after = agentd_spec::settings::apply(&before, &changes).map_err(|e| e.to_string())?;
+    agentd_client::spec_file::write_if_unchanged(&path, &before, &after)
+        .map_err(|e| format!("{e:#}"))
+}
+
 fn client() -> Result<Client, String> {
     agentd_client::paths::socket()
         .map(Client::new)
@@ -549,6 +616,9 @@ pub fn run() {
             session_log,
             allow_host_preview,
             allow_host_save,
+            settings_load,
+            settings_preview,
+            settings_save,
             terminal_attach,
             terminal_input,
             terminal_resize,

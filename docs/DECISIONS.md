@@ -897,3 +897,32 @@ its own list must be edited by hand). The diff is shown first; the file is
 written only if it still reads what the diff was made from (temp file + rename,
 same mode). The new host then applies through the usual path: the edit widens
 access, so `up` (the app's Start) asks for approval before the proxy allows it.
+
+## D57. Settings form: generated from the schema, written as line edits, checked by re-parsing
+
+M7's form is built at run time from `schema/agent.schema.json`
+(`app/src/lib/settingsForm.ts`), so a new schema field appears without UI work:
+enums become selects, scalar lists and `NAME=value` maps become text areas,
+objects become groups, maps of objects (secrets) get add/remove, and anything
+else (a `ports` list with per-port objects) is edited as JSON. The form edits
+one scope at a time, the base file or one profile, and each field shows what
+the resolved spec has for that scope and the layer that set it (preset,
+this file, profile, your sign-in, built-in). A field the file does not set is
+shown as following the preset; "use preset" removes it from the file again.
+`allow+`-style keys are shown only where the file already uses them.
+
+Saving sends field changes (path + value, or removal), not a document.
+`agentd_spec::settings::apply` edits the text line by line so comments and
+layout survive (D56 did this for one list; this is the general form, with the
+same rules) and then checks its own work: the result must validate, and parsed
+it must equal the old file with exactly those changes. When it cannot keep the
+layout (an unusual YAML construct), it refuses and says to edit by hand rather
+than reformatting the file. The diff is shown before saving; the write happens
+only if the file is unchanged since the form loaded it (temp file + rename).
+A saved change that widens access goes through the same approval at the next
+Start as a hand edit (D23); the form has no way around it.
+
+Not used: a comment-preserving YAML library. It would be a new dependency
+on the path that writes the security spec; the line editor covers what
+`agentd init` writes and common hand-written styles, and the refuse-if-unsure
+check covers the rest. Revisit if people hit the refusal often.

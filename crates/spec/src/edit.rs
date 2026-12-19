@@ -211,7 +211,8 @@ fn insert(text: &str, host: &str) -> Option<String> {
     finish(out)
 }
 
-/// One line of a diff: ' ' kept, '-' removed, '+' added.
+/// One line of a diff: ' ' kept, '-' removed, '+' added, '…' lines left out
+/// between two hunks.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiffLine {
     pub op: char,
@@ -250,14 +251,26 @@ pub fn diff(a: &str, b: &str, context: usize) -> Vec<DiffLine> {
         }
     }
     let changed: Vec<usize> = (0..all.len()).filter(|&k| all[k].0 != ' ').collect();
-    all.iter()
-        .enumerate()
-        .filter(|(k, _)| changed.iter().any(|c| c.abs_diff(*k) <= context))
-        .map(|(_, (op, t))| DiffLine {
+    let mut out = vec![];
+    let mut last: Option<usize> = None;
+    for (k, (op, t)) in all.iter().enumerate() {
+        if !changed.iter().any(|c| c.abs_diff(k) <= context) {
+            continue;
+        }
+        if last.is_some_and(|l| k > l + 1) {
+            // Lines left out between two hunks.
+            out.push(DiffLine {
+                op: '…',
+                text: String::new(),
+            });
+        }
+        out.push(DiffLine {
             op: *op,
             text: t.to_string(),
-        })
-        .collect()
+        });
+        last = Some(k);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -269,6 +282,14 @@ mod tests {
             .into_iter()
             .map(|d| format!("{}{}", d.op, d.text))
             .collect()
+    }
+
+    #[test]
+    fn hunks_are_separated() {
+        let a = "a\nb\nc\nd\ne\nf\ng\n";
+        let b = "A\nb\nc\nd\ne\nf\nG\n";
+        let ops: String = diff(a, b, 1).iter().map(|d| d.op).collect();
+        assert_eq!(ops, "-+ … -+");
     }
 
     #[test]
