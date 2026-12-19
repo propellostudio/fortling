@@ -941,3 +941,15 @@ check` uses it too. The value is read only where it is used: at `up`, to give
 it to the session's egress proxy, so that remains the one prompt. On Linux
 (Secret Service) there is no portable metadata-only lookup, so `exists` still
 reads the item there.
+
+## D59. Choosing a repo in the app opens it; only Start runs anything
+
+The app used to run Start as soon as a repo was chosen. Now choosing a repo
+(or typing its path or a profile) only loads the resolved spec, the settings
+form and the sign-in status (D58: no credential read). The sandbox, the agent
+and the one keychain read happen when the person clicks Start, Approve and
+start, or Connect and start. Saving agent.yaml from Settings or "Allow this
+host" no longer re-runs `up` either: the app notes that the change applies at
+the next Start, which asks for approval if it widens access. Reason: a person
+should be able to look at, and change, what a repo asks for before anything of
+theirs is used for it.

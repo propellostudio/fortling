@@ -16,6 +16,8 @@
   let profile = $state("");
   let view = $state<ResolvedView | null>(null);
   let session = $state<SessionStatus | null>(null);
+  /** The repo `session` belongs to. */
+  let sessionRepo = $state("");
   let notes = $state<string[]>([]);
   let approval = $state<{ changes: Change[]; digest: string } | null>(null);
   let error = $state<string | null>(null);
@@ -32,17 +34,23 @@
   // Bottom drawer: the session's activity log, the settings form, or the resolved spec.
   let drawer = $state<"activity" | "settings" | "spec">("activity");
 
-  // After a settings save: apply it to a running session (widening changes
-  // ask for approval there), or just show the new resolved spec.
-  async function afterSettingsSaved() {
-    if (session) await start(null);
-    else view = await backend.resolveSpec(repo, profile || null).catch(() => null);
+  // After agent.yaml is saved (Settings, "Allow this host"): show the new
+  // resolved spec. A running session picks the change up at the next Start,
+  // which asks for approval if it widens access; nothing restarts by itself.
+  async function afterSaved() {
+    view = await backend.resolveSpec(repo, profile || null).catch(() => null);
+    if (session) notes = [...notes.filter((n) => !n.startsWith("agent.yaml saved")), "agent.yaml saved: click Start to apply"];
+  }
+
+  /** The repo's agent sign-in status (whether a credential is stored; never its value). */
+  async function loadAuth() {
+    const agent = view ? valueAt("/agent/name") : null;
+    auth = agent ? ((await backend.authList().catch(() => [])).find((a) => a.agent === agent) ?? null) : null;
   }
 
   /** The repo's agent sign-in, and whether Start must wait for Connect. */
   async function checkAuth(): Promise<boolean> {
-    const agent = view ? valueAt("/agent/name") : null;
-    auth = agent ? ((await backend.authList().catch(() => [])).find((a) => a.agent === agent) ?? null) : null;
+    await loadAuth();
     if (!auth || !view) return true;
     // A repo that defines the secret itself manages it (agentd secrets set).
     const repoManaged = auth.credentials.some((c) => {
@@ -119,14 +127,39 @@
     return typeof v === "string" ? v : JSON.stringify(v);
   }
 
+  // Choosing a repo only opens it: its resolved spec, settings and sign-in
+  // status. Nothing runs, and no credential is read, until Start.
   async function pick() {
     try {
       const dir = await backend.pickRepo();
       if (dir) {
         repo = dir;
-        await start(null);
+        await openOnly();
       }
     } catch (err) {
+      error = String(err);
+    }
+  }
+
+  async function openOnly() {
+    error = null;
+    approval = null;
+    connecting = false;
+    if (session && sessionRepo !== repo) {
+      session = null;
+      notes = [];
+    }
+    if (!repo) {
+      view = null;
+      auth = null;
+      return;
+    }
+    try {
+      view = await backend.resolveSpec(repo, profile || null);
+      await loadAuth();
+    } catch (err) {
+      view = null;
+      auth = null;
       error = String(err);
     }
   }
@@ -152,6 +185,7 @@
       }
       notes = [...r.actions.filter((a) => a !== "no changes"), ...r.warnings];
       session = r.session;
+      sessionRepo = repo;
       checkUpdates(r.session);
     } catch (err) {
       error = String(err);
@@ -165,8 +199,8 @@
   <header>
     <form onsubmit={open}>
       <button type="button" onclick={pick} disabled={loading}>Choose repository…</button>
-      <input placeholder="Repository path" bind:value={repo} required />
-      <input placeholder="Profile (optional)" bind:value={profile} class="narrow" />
+      <input placeholder="Repository path" bind:value={repo} onchange={openOnly} required />
+      <input placeholder="Profile (optional)" bind:value={profile} onchange={openOnly} class="narrow" />
       <button type="submit" disabled={loading}>{loading ? "Starting…" : "Start"}</button>
     </form>
     {#if session}
@@ -190,6 +224,15 @@
           >
         {/if}
         {#each notes as n}<span class="note">{n}</span>{/each}
+      </p>
+    {:else if view}
+      <p class="session">
+        Not started · {view.preset} preset{view.profile ? ` · profile ${view.profile}` : ""}
+        {#if auth}
+          · {auth.agent}: {auth.credentials.find((c) => c.id === auth!.selected)?.stored
+            ? `signed in (${auth.credentials.find((c) => c.id === auth!.selected)?.label})`
+            : "not signed in"}
+        {/if}
       </p>
     {/if}
   </header>
@@ -252,7 +295,9 @@
           <Terminal session={session.id} />
         {/key}
       {:else}
-        <p class="placeholder">Choose a repository with an agent.yaml to start its agent.</p>
+        <p class="placeholder">
+          {view ? "Click Start to run the agent in its sandbox." : "Choose a repository with an agent.yaml to start its agent."}
+        </p>
       {/if}
     </section>
     <section class="preview" aria-label="Preview">
@@ -284,7 +329,7 @@
     {#if drawer === "activity"}
       {#if session}
         {#key session.id}
-          <Activity session={session.id} {repo} profile={profile || null} onAllowed={() => start(null)} />
+          <Activity session={session.id} {repo} profile={profile || null} onAllowed={afterSaved} />
         {/key}
       {:else}
         <p class="placeholder">Start a repository's agent to see what it does: commands, file changes, network requests.</p>
@@ -292,7 +337,7 @@
     {:else if drawer === "settings"}
       {#if repo && view}
         {#key repo}
-          <Settings {repo} profile={profile || null} onSaved={afterSettingsSaved} />
+          <Settings {repo} profile={profile || null} onSaved={afterSaved} />
         {/key}
       {:else}
         <p class="placeholder">Open a repository with an agent.yaml to edit its settings.</p>
