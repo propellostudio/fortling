@@ -8,6 +8,7 @@
   "permissions": [
     "core:default",
     "dialog:allow-open",
+    "allow-ui-log",
     "allow-resolve-spec",
     "allow-open-repo",
     "allow-terminal-attach",

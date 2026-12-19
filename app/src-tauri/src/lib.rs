@@ -132,6 +132,13 @@ async fn preview_open_external(
     preview::open_external(&url)
 }
 
+/// Frontend diagnostics (src/boot.ts) to the app's stderr.
+#[tauri::command]
+fn ui_log(message: String) {
+    let message: String = message.chars().take(4000).collect();
+    eprintln!("[agentd ui] {message}");
+}
+
 #[tauri::command]
 fn resolve_spec(repo: String, profile: Option<String>) -> Result<ResolvedView, String> {
     let path = PathBuf::from(repo).join(agentd_spec::SPEC_FILE_NAME);
@@ -374,6 +381,7 @@ pub fn run() {
         .manage(Terminals::default())
         .manage(PreviewPort::default())
         .invoke_handler(tauri::generate_handler![
+            ui_log,
             resolve_spec,
             open_repo,
             terminal_attach,

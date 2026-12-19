@@ -612,6 +612,21 @@ sandbox's loopback.
   hands it to `open` or `xdg-open`.
 - Preview commands are `async`, because `add_child` waits on the main thread.
 
+## D45. Object.prototype is frozen after the UI loads, not by Tauri
+
+Tauri's `freezePrototype` freezes `Object.prototype` before any page script
+runs. xterm.js (M3) assigns `toString` on a plain object while loading, and
+under a frozen prototype that assignment throws. The bundle then fails and the
+window stays blank. This happened on macOS from M3 until here, and a test that
+loaded the built bundle under jsdom reproduced it. The main UI now freezes
+`Object.prototype` itself, at the end of `src/main.ts`, after its own modules
+have loaded and the UI has mounted. Startup code is our own bundle; the freeze
+still covers everything processed at runtime (terminal output, daemon replies).
+
+`src/boot.ts` reports UI errors, and "page script started" / "UI mounted", to
+the app's stderr (`[agentd ui] ...`) through the `ui_log` command (main webview
+only), so a page that fails to start is no longer a silent blank window.
+
 ## M4 known limits
 
 - The preview webview is drawn on top of the main webview. HTML overlays in the
