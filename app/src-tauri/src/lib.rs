@@ -230,6 +230,82 @@ async fn auth_connect(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// The session log (M6), newest last; `category` filters (command, file,
+/// network, secret, blocked, warning).
+#[tauri::command]
+async fn session_log(
+    session: String,
+    tail: Option<usize>,
+    category: Option<String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !ok(&session) || category.as_deref().is_some_and(|c| !ok(c)) {
+        return Err("bad session or category".into());
+    }
+    let filter = category.map(|c| format!("&type={c}")).unwrap_or_default();
+    client()?
+        .expect::<(), _>(
+            agentd_client::Method::GET,
+            &format!(
+                "/v1/sessions/{session}/log?tail={}{filter}",
+                tail.unwrap_or(500).min(5000)
+            ),
+            None,
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[derive(Serialize)]
+struct AllowPreview {
+    /// The host as it will be written.
+    host: String,
+    /// agent.yaml as it is now; pass back to `allow_host_save`.
+    before: String,
+    diff: Vec<agentd_spec::edit::DiffLine>,
+}
+
+fn spec_path_of(repo: &str) -> Result<PathBuf, String> {
+    let dir = std::fs::canonicalize(repo).map_err(|e| format!("{repo}: {e}"))?;
+    Ok(dir.join(agentd_spec::SPEC_FILE_NAME))
+}
+
+/// "Allow this host": the one-line edit to agent.yaml, for review. Nothing is written.
+#[tauri::command]
+fn allow_host_preview(
+    repo: String,
+    profile: Option<String>,
+    host: String,
+) -> Result<AllowPreview, String> {
+    let path = spec_path_of(&repo)?;
+    let before = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let profile = profile.filter(|p| !p.is_empty());
+    let after = agentd_spec::edit::allow_host(&before, &host, profile.as_deref())
+        .map_err(|e| e.to_string())?;
+    Ok(AllowPreview {
+        host: host.trim().trim_end_matches('.').to_ascii_lowercase(),
+        diff: agentd_spec::edit::diff(&before, &after, 2),
+        before,
+    })
+}
+
+/// Write the edit shown by `allow_host_preview`, if agent.yaml still reads
+/// `before`. The edit is recomputed here, not taken from the UI.
+#[tauri::command]
+fn allow_host_save(
+    repo: String,
+    profile: Option<String>,
+    host: String,
+    before: String,
+) -> Result<(), String> {
+    let path = spec_path_of(&repo)?;
+    let profile = profile.filter(|p| !p.is_empty());
+    let after = agentd_spec::edit::allow_host(&before, &host, profile.as_deref())
+        .map_err(|e| e.to_string())?;
+    agentd_client::spec_file::write_if_unchanged(&path, &before, &after)
+        .map_err(|e| format!("{e:#}"))
+}
+
 fn client() -> Result<Client, String> {
     agentd_client::paths::socket()
         .map(Client::new)
@@ -470,6 +546,9 @@ pub fn run() {
             auth_connect,
             resolve_spec,
             open_repo,
+            session_log,
+            allow_host_preview,
+            allow_host_save,
             terminal_attach,
             terminal_input,
             terminal_resize,

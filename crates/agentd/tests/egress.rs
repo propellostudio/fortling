@@ -48,6 +48,7 @@ fn new_daemon(
             secrets: store,
             test_upstream_roots_pem: None,
             catalog_keys: vec![],
+            activity_poll: Duration::from_secs(3600),
         },
         reg,
     )
@@ -330,7 +331,7 @@ async fn proxy_events_land_in_the_session_log() {
     ));
     let mut log = vec![];
     for _ in 0..50 {
-        log = e.daemon.log(&e.id(), 10).unwrap();
+        log = e.daemon.log(&e.id(), 10, None).unwrap();
         if log.len() == 2 {
             break;
         }

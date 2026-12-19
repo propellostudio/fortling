@@ -2,6 +2,7 @@
 //! Shared by the `agentd` CLI and the desktop app.
 
 pub mod paths;
+pub mod spec_file;
 
 pub use hyper::{Method, StatusCode};
 

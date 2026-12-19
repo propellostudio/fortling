@@ -52,6 +52,7 @@ fn env(yaml: &str) -> Env {
             secrets: Arc::new(MemoryStore::default()),
             test_upstream_roots_pem: None,
             catalog_keys: vec![public],
+            activity_poll: Duration::from_secs(3600),
         },
         reg,
     )

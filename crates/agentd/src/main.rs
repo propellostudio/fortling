@@ -146,15 +146,30 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show this repo's session log (egress requests, blocked and allowed).
+    /// Show this repo's session log: commands, file changes, network requests
+    /// (allowed and blocked, with the rule) and secret use.
     Logs {
         #[arg(long, short)]
         file: Option<PathBuf>,
         /// How many of the latest entries to show.
         #[arg(long, short = 'n', default_value_t = 50)]
         tail: usize,
+        /// Only one kind of entry.
+        #[arg(long = "type", short = 't', value_parser = ["command", "file", "network", "secret", "blocked", "warning"])]
+        category: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// Add a host to network.egress.allow in agent.yaml (shows the change first).
+    /// Like any widening edit, the session applies it once you approve it at `agentd up`.
+    Allow {
+        /// e.g. github.com
+        host: String,
+        #[command(flatten)]
+        target: Target,
+        /// Write without asking.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Store and check the secrets agent.yaml refers to.
     Secrets {
@@ -356,11 +371,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .block_on(lifecycle::previews(&path, json))
                 .map(|_| ExitCode::SUCCESS)
         }
-        Command::Logs { file, tail, json } => {
+        Command::Logs {
+            file,
+            tail,
+            category,
+            json,
+        } => {
             let path = spec_path(file.as_deref())?;
             rt()?
-                .block_on(lifecycle::logs(&path, tail, json))
+                .block_on(lifecycle::logs(&path, tail, category, json))
                 .map(|_| ExitCode::SUCCESS)
+        }
+        Command::Allow { host, target, yes } => {
+            allow(&host, &target, yes).map(|_| ExitCode::SUCCESS)
         }
         Command::Secrets { command } => secrets(command),
         Command::Catalog { command, json } => catalog_cmd(command, json).map(|_| ExitCode::SUCCESS),
@@ -631,6 +654,36 @@ fn catalog_cmd(command: Option<CatalogCommand>, json: bool) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// `agentd allow <host>`: the one-line edit, shown, then written.
+fn allow(host: &str, target: &Target, yes: bool) -> Result<()> {
+    let (path, text) = read_target(target)?;
+    let after = agentd_spec::edit::allow_host(&text, host, target.profile.as_deref())
+        .with_context(|| format!("{}", path.display()))?;
+    println!("{}:", path.display());
+    for d in agentd_spec::edit::diff(&text, &after, 2) {
+        println!("  {}{}", d.op, d.text);
+    }
+    if !yes {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            bail!("not written: stdin is not a terminal (re-run with --yes)");
+        }
+        eprint!("Write this change? [y/N] ");
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if !matches!(line.trim(), "y" | "Y" | "yes") {
+            bail!("not written");
+        }
+    }
+    agentd::client::spec_file::write_if_unchanged(&path, &text, &after)?;
+    println!(
+        "wrote {}; run `agentd up` to review and apply it",
+        path.display()
+    );
+    Ok(())
 }
 
 /// Canonical path of the agent.yaml a lifecycle command acts on.

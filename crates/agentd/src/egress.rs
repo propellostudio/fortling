@@ -249,13 +249,13 @@ struct Conn {
 
 /// Control connections to the sessions' proxies.
 pub struct Controller {
-    logs_dir: PathBuf,
+    log: Arc<crate::activity::Log>,
     conns: Mutex<HashMap<String, Arc<Conn>>>,
     generation: AtomicU64,
 }
 
 impl Controller {
-    pub fn new(state_dir: &Path) -> Self {
+    pub fn new(log: Arc<crate::activity::Log>) -> Self {
         // Generations only need to increase; start from the clock so they also
         // increase across daemon restarts.
         let start = SystemTime::now()
@@ -263,7 +263,7 @@ impl Controller {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(1);
         Controller {
-            logs_dir: state_dir.join("logs"),
+            log,
             conns: Mutex::default(),
             generation: AtomicU64::new(start),
         }
@@ -271,10 +271,6 @@ impl Controller {
 
     pub fn next_generation(&self) -> u64 {
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
-    }
-
-    pub fn log_path(&self, id: &str) -> PathBuf {
-        self.logs_dir.join(format!("{id}.jsonl"))
     }
 
     /// Is a live control connection open?
@@ -302,7 +298,7 @@ impl Controller {
             .await
             .context("attaching to the egress proxy")?;
         let (tx, rx) = watch::channel(ConnState::default());
-        let log = self.log_path(id);
+        let log = self.log.clone();
         let session = id.to_string();
         tokio::spawn(async move {
             let mut buf: Vec<u8> = vec![];
@@ -395,7 +391,12 @@ async fn send_line(conn: &Conn, msg: &ToProxy) -> Result<()> {
     Ok(())
 }
 
-fn handle_line(session: &str, line: &[u8], tx: &watch::Sender<ConnState>, log: &Path) {
+fn handle_line(
+    session: &str,
+    line: &[u8],
+    tx: &watch::Sender<ConnState>,
+    log: &crate::activity::Log,
+) {
     let Ok(msg) = serde_json::from_slice::<FromProxy>(line) else {
         tracing::debug!(session, "unparsable line from the proxy");
         return;
@@ -412,54 +413,11 @@ fn handle_line(session: &str, line: &[u8], tx: &watch::Sender<ConnState>, log: &
                 s.last_error = Some(message);
             })
         }
-        FromProxy::Event(e) => {
-            if let Err(err) = append_event(log, &e) {
-                tracing::warn!(session, "cannot write the session log: {err:#}");
-            }
-        }
+        FromProxy::Event(e) => match serde_json::to_value(&e) {
+            Ok(v) => log.append(session, "egress", v),
+            Err(err) => tracing::warn!(session, "unloggable proxy event: {err}"),
+        },
     }
-}
-
-/// One JSON line per event: `{"ts": <unix millis>, "source": "egress", ...event}`.
-fn append_event(path: &Path, e: &protocol::Event) -> Result<()> {
-    let mut v = serde_json::to_value(e)?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    if let Some(o) = v.as_object_mut() {
-        let mut out = serde_json::Map::new();
-        out.insert("ts".into(), ts.into());
-        out.insert("source".into(), "egress".into());
-        out.extend(std::mem::take(o));
-        *o = out;
-    }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
-    let mut line = serde_json::to_vec(&v)?;
-    line.push(b'\n');
-    f.write_all(&line)?;
-    Ok(())
-}
-
-/// The last `n` lines of a session's log.
-pub fn tail_log(path: &Path, n: usize) -> Result<Vec<serde_json::Value>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(e.into()),
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    Ok(lines[lines.len().saturating_sub(n)..]
-        .iter()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect())
 }
 
 #[cfg(test)]

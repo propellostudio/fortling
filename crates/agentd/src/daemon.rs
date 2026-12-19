@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
+use crate::activity;
 use crate::egress::{self, SessionFiles};
 use crate::images;
 use crate::preview;
@@ -51,6 +52,9 @@ pub struct Config {
     pub test_upstream_roots_pem: Option<String>,
     /// Tests only: extra keys trusted to sign agent catalog updates.
     pub catalog_keys: Vec<[u8; 32]>,
+    /// How often commands noted inside running sandboxes are collected into
+    /// the session log (M6).
+    pub activity_poll: Duration,
 }
 
 /// The default proxy image: built locally from this repository, never pulled.
@@ -128,6 +132,8 @@ pub struct Daemon {
     terminals: terminal::Terminals,
     previews: preview::Previews,
     versions: images::Versions,
+    log: Arc<activity::Log>,
+    workspaces: activity::Workspaces,
 }
 
 /// Digest of a resolved spec, used to bind an approval to exactly what was shown.
@@ -190,7 +196,8 @@ impl Daemon {
                 }
             }
         }
-        let egress = egress::Controller::new(&cfg.state_dir);
+        let log = Arc::new(activity::Log::new(&cfg.state_dir));
+        let egress = egress::Controller::new(log.clone());
         Ok(Arc::new(Self {
             versions: images::Versions::new(&cfg.state_dir),
             cfg,
@@ -198,7 +205,9 @@ impl Daemon {
             sessions: Mutex::new(sessions),
             watcher: StdMutex::new(None),
             egress,
-            terminals: terminal::Terminals::default(),
+            terminals: terminal::Terminals::with_log(log.clone()),
+            log,
+            workspaces: activity::Workspaces::default(),
             previews: preview::Previews::default(),
         }))
     }
@@ -227,6 +236,22 @@ impl Daemon {
         for d in dirs {
             self.watch_dir(&d);
         }
+        {
+            let s = self.sessions.try_lock().expect("no contention at startup");
+            for sess in s.values() {
+                self.watch_workspace(&sess.record);
+            }
+        }
+
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(me.cfg.activity_poll);
+            iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                iv.tick().await;
+                me.collect_activity().await;
+            }
+        });
 
         let me = self.clone();
         tokio::spawn(async move {
@@ -358,6 +383,7 @@ impl Daemon {
         let listen = proxy
             .address
             .ok_or_else(|| anyhow!("the egress proxy of '{id}' is not running"))?;
+        self.log.set_secrets(id, &p.values);
         let cfg = egress::proxy_config(
             egress::ConfigInputs {
                 spec,
@@ -375,13 +401,65 @@ impl Daemon {
             .context("configuring the egress proxy")
     }
 
-    /// The last `n` entries of a session's log.
-    pub fn log(&self, id: &str, n: usize) -> Result<Vec<serde_json::Value>> {
-        egress::tail_log(&self.egress.log_path(id), n)
+    /// The last `n` entries of a session's log, optionally of one category
+    /// (`activity::categories`).
+    pub fn log(
+        &self,
+        id: &str,
+        n: usize,
+        category: Option<&str>,
+    ) -> Result<Vec<serde_json::Value>> {
+        self.log.tail(id, n, category)
+    }
+
+    /// Watch the session's workspace on the host for the log.
+    fn watch_workspace(&self, r: &Record) {
+        let root = r
+            .spec_path
+            .parent()
+            .map(|d| d.join(&r.applied.workspace.mount))
+            .and_then(|p| p.canonicalize().ok());
+        if let Some(root) = root {
+            self.workspaces.watch(self.log.clone(), &r.id, &root);
+        }
+    }
+
+    /// Move commands noted inside running sandboxes into their logs. Only
+    /// sandboxes on an agentd agent layer have the hook (`activity::BASH_HOOK`).
+    pub async fn collect_activity(&self) {
+        let targets: Vec<(String, String)> = {
+            let sessions = self.sessions.lock().await;
+            sessions
+                .values()
+                .filter(|s| s.record.desired_running && !s.record.expired)
+                .filter(|s| {
+                    s.record
+                        .image
+                        .as_ref()
+                        .is_some_and(|i| i.agent_version.is_some())
+                })
+                .map(|s| (s.record.id.clone(), s.record.driver.clone()))
+                .collect()
+        };
+        for (id, driver) in targets {
+            let Ok(driver) = self.driver(&driver) else {
+                continue;
+            };
+            match activity::collect_commands(driver.as_ref(), &id).await {
+                Ok(entries) => {
+                    for e in entries {
+                        self.log.append(&id, "sandbox", e);
+                    }
+                }
+                Err(e) => tracing::debug!(session = %id, "collecting commands: {e:#}"),
+            }
+        }
     }
 
     fn forget(&self, id: &str) {
         self.terminals.forget(id);
+        self.workspaces.forget(id);
+        self.log.forget_secrets(id);
         self.previews.forget(id);
         let _ = std::fs::remove_dir_all(SessionFiles::new(&self.cfg.state_dir, id).dir);
         let _ = std::fs::remove_file(
@@ -526,6 +604,7 @@ impl Daemon {
             approved: Some(repo_spec),
         };
         self.save(&record)?;
+        self.watch_workspace(&record);
         let mut warnings = spec_warnings;
         warnings.extend(image_warnings);
         warnings.extend(desired.warnings);
@@ -947,6 +1026,15 @@ impl Daemon {
         if start.cmd.is_empty() {
             bail!("empty command");
         }
+        self.log.append(
+            id,
+            "agentd",
+            serde_json::json!({
+                "kind": "command",
+                "via": "exec",
+                "cmd": activity::shell_join(&start.cmd),
+            }),
+        );
         let req = ExecRequest {
             cmd: start.cmd,
             tty: start.tty,

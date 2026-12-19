@@ -834,3 +834,66 @@ rebuild their agent layer once after upgrading.
 - The app shows held hosts in the approval dialog and Connect panel, but has no
   catalog view or update button; that is the CLI's.
 - Every catalog agent is installed from npm.
+
+## D54. One session log, with its sources labelled by how far to trust them
+
+M2 logged only the proxy's events. M6 adds commands and file changes to the
+same per-session JSONL file (`<state>/logs/<id>.jsonl`, `crates/agentd/src/activity.rs`),
+each line stamped by the daemon with `ts` and `source`:
+
+- `egress`: the proxy's DNS, TLS and HTTP events, allowed and blocked with the
+  rule that decided, and the names of secrets swapped into a request (never
+  values). Secret use is not a separate entry: the drawer's "Secrets" filter is
+  the requests that carried one.
+- `agentd`: what the daemon itself saw: `agentd exec` commands, and the agent
+  starting and exiting (with its exit code).
+- `workspace`: changes under the workspace, from a recursive watcher on the
+  host (inotify / FSEvents), batched per second; `.git/` is skipped, and a burst
+  of more than 50 paths (an `npm install`) is summarized per top-level entry.
+  It sees every writer, the person's editor included.
+- `sandbox`: shell commands reported from inside the sandbox (D55). The agent
+  can turn this off or write fake entries, so the app marks them as reported
+  by the sandbox, and the source cannot be forged (the daemon sets it).
+
+Every entry, whatever its source, has the session's real secret values
+replaced with `[secret NAME]` before it is written (values of 6+ characters,
+held in memory only). A person may type a key into `agentd exec`, or a command
+may print a file named after one; the M2 rule that the real value never
+reaches the log holds for those too. (The M2 security suite caught this: its
+own `grep` for the key went through `agentd exec`.)
+
+The log is a record for people, not an enforcement point: nothing reads it to
+decide anything. Files rotate once at 32 MiB (`.jsonl.1`); tails read at most
+the last 4 MiB. `GET /v1/sessions/{id}/log?tail=N&type=<category>` serves it
+(categories: command, file, network, secret, blocked, warning).
+
+## D55. Agent shell commands are noted by a BASH_ENV hook in the agent layer
+
+Agents run commands as `bash -c` / `bash -lc` subprocesses, which the daemon
+does not see. Options were ptrace or audit (need privileges the sandbox must
+not have), gVisor's own event stream (gVisor only, not on macOS), or polling
+`ps` (misses short commands). Instead the agent CLI layer installs
+`/etc/agentd/bash-env.sh` (root-owned) and sets `BASH_ENV` to it. Every
+non-interactive bash reads it and writes `$PWD` and `$BASH_EXECUTION_STRING`
+(the `-c` text) to a file of its own in `/tmp/.agentd-commands`, written and
+then renamed. Every 2 s the daemon runs a small `sh` script (which ignores
+`BASH_ENV`) through the driver to read and delete up to 200 of them.
+
+Limits: only bash is seen (not `sh -c`, zsh, or programs started directly);
+custom images (no agent layer) have no hook; commands keep their text, so a
+command with a secret's placeholder shows the placeholder (never the value). The
+hook adds a fork and a rename to each shell start.
+
+## D56. "Allow this host" is a verified text edit, applied by the normal approval
+
+From a blocked request the app (or `agentd allow <host>`) proposes adding the
+host to `network.egress.allow` in the base of `agent.yaml`. The edit is made on
+the text so comments and layout survive: one `- host` line after the last item
+of a block list, `, host` inside a one-line `[...]` list, or an `allow+:` line
+when the file has no list (so the preset's list is kept). The result is then
+resolved, and the edit is refused unless the only difference is the host
+appearing in the allow list, also under the session's profile (a profile with
+its own list must be edited by hand). The diff is shown first; the file is
+written only if it still reads what the diff was made from (temp file + rename,
+same mode). The new host then applies through the usual path: the edit widens
+access, so `up` (the app's Start) asks for approval before the proxy allows it.

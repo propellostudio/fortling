@@ -153,6 +153,9 @@ async fn update_agent(
 #[derive(serde::Deserialize)]
 struct LogQuery {
     tail: Option<usize>,
+    /// command, file, network, secret, blocked or warning.
+    #[serde(rename = "type")]
+    category: Option<String>,
 }
 
 async fn log(
@@ -163,7 +166,7 @@ async fn log(
     if d.status(&id).await.is_none() {
         return err(StatusCode::NOT_FOUND, format!("no session '{id}'"));
     }
-    match d.log(&id, q.tail.unwrap_or(50).min(10_000)) {
+    match d.log(&id, q.tail.unwrap_or(50).min(10_000), q.category.as_deref()) {
         Ok(v) => Json(v).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }

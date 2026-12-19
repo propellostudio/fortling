@@ -10,6 +10,8 @@
 //!   `agentd agents update` (the latest at first use). The install happens in an
 //!   image build (with npm's integrity checks), never inside a sandbox, so the
 //!   agent cannot change its own CLI and needs no registry access.
+//! - Agent layers also install `activity::BASH_HOOK` as `BASH_ENV`, which
+//!   notes the commands agents run for the session log (M6).
 //! - What a session runs is resolved at `agentd up` and stored with the session,
 //!   so a later update takes effect only on the next `up` (D46).
 
@@ -20,6 +22,7 @@ use agentd_driver::{BuildRequest, SandboxDriver};
 use agentd_spec::ResolvedSpec;
 use agentd_spec::catalog::{Agent, Catalog};
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -38,6 +41,10 @@ pub const CATALOG: [(&str, &str); 3] = [
         include_str!("../../../images/go-1.25/Dockerfile"),
     ),
 ];
+
+/// Where agent layers install the session log's command hook (M6), which
+/// every non-interactive bash reads through `BASH_ENV`.
+pub const HOOK_PATH: &str = "/etc/agentd/bash-env.sh";
 
 pub const LABEL_CATALOG: &str = "dev.agentd.catalog";
 pub const LABEL_AGENT: &str = "dev.agentd.agent";
@@ -108,9 +115,14 @@ pub fn agent_build(base: &str, name: &str, agent: &Agent, version: &str) -> Resu
          RUN npm install -g --no-fund --no-audit --loglevel=error {pkg}@{version} \\\n \
          && npm cache clean --force \\\n \
          && {bin} --version\n\
+         RUN mkdir -p /etc/agentd \\\n \
+         && echo {hook} | base64 -d > {HOOK_PATH} \\\n \
+         && chmod 0644 {HOOK_PATH}\n\
+         ENV BASH_ENV={HOOK_PATH}\n\
          LABEL {LABEL_AGENT}=\"{name}\" {LABEL_AGENT_VERSION}=\"{version}\"\n",
         pkg = agent.npm,
         bin = agent.bin,
+        hook = base64::engine::general_purpose::STANDARD.encode(crate::activity::BASH_HOOK),
     );
     // Tagged by the Dockerfile's hash, which covers the base image and the
     // package: a catalog change to either is a new image.
@@ -361,6 +373,11 @@ mod tests {
             "npm install -g --no-fund --no-audit --loglevel=error @anthropic-ai/claude-code@2.1.4"
         ));
         assert!(r.dockerfile.contains("&& claude --version"));
+        assert!(
+            r.dockerfile
+                .contains("ENV BASH_ENV=/etc/agentd/bash-env.sh\n")
+        );
+        assert!(!r.dockerfile.contains("--mount"), "classic builder only");
         assert_eq!(r.labels[LABEL_AGENT_VERSION], "2.1.4");
         let b = agent_build("node-24", "claude-code", claude, "1.0.0+b.1").unwrap();
         assert!(b.tag.contains("1.0.0_b.1"), "{}", b.tag);

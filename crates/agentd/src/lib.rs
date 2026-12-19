@@ -1,6 +1,7 @@
 //! agentd: the daemon and the client side of its API. The binary in `main.rs`
 //! is the CLI; this library is shared with the tests.
 
+pub mod activity;
 pub mod daemon;
 pub mod egress;
 pub mod fetch;

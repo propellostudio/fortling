@@ -7,6 +7,7 @@
     type ResolvedView,
     type SessionStatus,
   } from "./lib/backend";
+  import Activity from "./lib/Activity.svelte";
   import Preview from "./lib/Preview.svelte";
   import Terminal from "./lib/Terminal.svelte";
 
@@ -27,6 +28,8 @@
   let connecting = $state(false);
   let credential = $state("");
   let secret = $state("");
+  // Bottom drawer: the session's activity log, or the resolved spec.
+  let drawer = $state<"activity" | "spec">("activity");
 
   /** The repo's agent sign-in, and whether Start must wait for Connect. */
   async function checkAuth(): Promise<boolean> {
@@ -255,9 +258,26 @@
     </section>
   </main>
 
-  <footer aria-label="Resolved spec">
+  <footer aria-label="Session drawer">
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected={drawer === "activity"} class:active={drawer === "activity"} onclick={() => (drawer = "activity")}
+        >Activity</button
+      >
+      <button role="tab" aria-selected={drawer === "spec"} class:active={drawer === "spec"} onclick={() => (drawer = "spec")}
+        >Resolved spec</button
+      >
+    </div>
     {#if error}
       <p class="error">{error}</p>
+    {/if}
+    {#if drawer === "activity"}
+      {#if session}
+        {#key session.id}
+          <Activity session={session.id} {repo} profile={profile || null} onAllowed={() => start(null)} />
+        {/key}
+      {:else}
+        <p class="placeholder">Start a repository's agent to see what it does: commands, file changes, network requests.</p>
+      {/if}
     {:else if view}
       {#each view.warnings as w}
         <p class="warning">{w}</p>
@@ -387,6 +407,24 @@
   }
   footer {
     border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  footer > :global(.activity) {
+    flex: 1;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 6px;
+  }
+  .tabs button {
+    font-size: 12px;
+    padding: 1px 8px;
+  }
+  .tabs button.active {
+    font-weight: 600;
   }
   .placeholder {
     color: var(--muted);

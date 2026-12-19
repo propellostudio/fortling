@@ -39,7 +39,8 @@ agentd attach                                  # the agent's terminal (Ctrl-] de
 agentd exec -- ls /                            # run a command inside (-t for a terminal)
 agentd status                                  # phase, resources, expiry, pending edits
 agentd previews                                # dev servers in the sandbox and their preview URLs
-agentd logs                                    # egress log: allowed and blocked, with the rule
+agentd logs [--type blocked]                   # session log: commands, file changes, requests (allowed/blocked + rule), secret use
+agentd allow github.com                        # add a blocked host to agent.yaml (shows the one-line diff first)
 agentd stop | agentd down                      # stop (keep) or remove; home and caches are kept
 agentd down --purge                            # also remove this repo's home and cache volumes
 agentd agents [--latest]                       # agent CLI versions (latest asks npm)
@@ -52,7 +53,7 @@ agentd catalog update <file|https url>         # install a signed catalog update
 
 ```sh
 cargo test                        # everything that needs no Docker (proxy security logic included)
-TEST_VM=agent@<vm> scripts/test-vm/run-tests.sh   # Docker + gVisor suites: M1, M2 security, M3 terminal, M4 previews (docs/TEST_VM.md)
+TEST_VM=agent@<vm> scripts/test-vm/run-tests.sh   # Docker + gVisor suites: M1, M2 security, M3 terminal, M4 previews, M5 caches, M6 activity (docs/TEST_VM.md)
 TEST_VM=agent@<vm> scripts/test-vm/check-app.sh   # Tauri backend clippy + tests in a Linux build container
 cd app && npm ci && npm run check && npm run build
 npm run tauri dev                 # desktop app; on Linux needs libwebkit2gtk-4.1-dev

@@ -79,9 +79,18 @@ pub struct Launch {
 #[derive(Default)]
 pub struct Terminals {
     map: StdMutex<HashMap<String, Arc<AgentTerm>>>,
+    log: Option<Arc<crate::activity::Log>>,
 }
 
 impl Terminals {
+    /// Terminals that note agent starts and exits in the session log.
+    pub fn with_log(log: Arc<crate::activity::Log>) -> Self {
+        Self {
+            map: StdMutex::default(),
+            log: Some(log),
+        }
+    }
+
     /// Attach to the session's agent, starting it if it never ran.
     pub async fn attach(
         &self,
@@ -95,7 +104,7 @@ impl Terminals {
             .lock()
             .unwrap()
             .entry(session.to_string())
-            .or_insert_with(|| Arc::new(AgentTerm::new(session)))
+            .or_insert_with(|| Arc::new(AgentTerm::new(session, self.log.clone())))
             .clone();
         term.attach(driver, launch, size).await
     }
@@ -112,6 +121,7 @@ pub struct AgentTerm {
     /// Separate from `state` so a blocked write never stalls the output pump.
     stdin: Mutex<Option<(u64, AgentStdin)>>,
     events: broadcast::Sender<Event>,
+    log: Option<Arc<crate::activity::Log>>,
 }
 
 struct State {
@@ -151,8 +161,9 @@ impl State {
 }
 
 impl AgentTerm {
-    fn new(session: &str) -> Self {
+    fn new(session: &str, log: Option<Arc<crate::activity::Log>>) -> Self {
         Self {
+            log,
             session: session.to_string(),
             state: Mutex::new(State {
                 run: None,
@@ -227,6 +238,18 @@ impl AgentTerm {
         let _ = self
             .events
             .send(Event::Msg(ServerMsg::Started(st.snapshot())));
+        if let Some(log) = &self.log {
+            log.append(
+                &self.session,
+                "agentd",
+                serde_json::json!({
+                    "kind": "command",
+                    "via": "agent",
+                    "event": "started",
+                    "cmd": crate::activity::shell_join(&launch.command),
+                }),
+            );
+        }
 
         let this = self.clone();
         let generation = st.generation;
@@ -259,6 +282,19 @@ impl AgentTerm {
                     None => "\r\n[agent exited]\r\n".to_string(),
                 };
                 st.record(note.as_bytes());
+                if let Some(log) = &this.log {
+                    log.append(
+                        &this.session,
+                        "agentd",
+                        serde_json::json!({
+                            "kind": "command",
+                            "via": "agent",
+                            "event": "exited",
+                            "cmd": crate::activity::shell_join(&st.command),
+                            "exit": code,
+                        }),
+                    );
+                }
                 let _ = this.events.send(Event::Output(Bytes::from(note)));
                 let _ = this.events.send(Event::Msg(ServerMsg::Exited { code }));
             }
@@ -304,7 +340,7 @@ mod tests {
 
     #[test]
     fn scrollback_keeps_the_tail() {
-        let t = AgentTerm::new("s");
+        let t = AgentTerm::new("s", None);
         let mut st = t.state.try_lock().unwrap();
         st.record(&vec![b'a'; SCROLLBACK]);
         st.record(b"xyz");

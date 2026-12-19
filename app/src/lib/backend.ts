@@ -103,6 +103,32 @@ export interface PreviewList {
   previews: Preview[];
 }
 
+/** One session log entry (daemon `GET /v1/sessions/{id}/log`); fields depend on `kind`. */
+export interface LogEntry {
+  ts: number;
+  /** egress, agentd, sandbox (reported from inside the sandbox), workspace */
+  source: string;
+  /** dns, tls, http, warning, command, file */
+  kind: string;
+  [field: string]: unknown;
+}
+
+/** Drawer filters: the daemon's log categories. */
+export type LogCategory = "command" | "file" | "network" | "secret" | "blocked" | "warning";
+
+export interface DiffLine {
+  /** " " kept, "-" removed, "+" added */
+  op: string;
+  text: string;
+}
+
+export interface AllowPreview {
+  host: string;
+  /** agent.yaml as it was shown; passed back on save. */
+  before: string;
+  diff: DiffLine[];
+}
+
 /** CSS pixels in the main webview. */
 export interface Bounds {
   x: number;
@@ -117,6 +143,12 @@ export interface Backend {
   pickRepo(): Promise<string | null>;
   /** `agentd up` for a repo. Pass `approve` (a digest) after the person accepts widening changes. */
   openRepo(repo: string, profile: string | null, approve: string | null): Promise<OpenResult>;
+  /** The session log, newest last (at most `tail` entries). */
+  sessionLog(session: string, tail: number, category: LogCategory | null): Promise<LogEntry[]>;
+  /** The agent.yaml change that would allow `host`; nothing is written. */
+  allowHostPreview(repo: string, profile: string | null, host: string): Promise<AllowPreview>;
+  /** Write that change, if agent.yaml still reads `before`. */
+  allowHostSave(repo: string, profile: string | null, host: string, before: string): Promise<void>;
   terminalAttach(session: string, cols: number, rows: number, onEvent: (e: TermEvent) => void): Promise<number>;
   terminalInput(handle: number, data: Uint8Array): Promise<void>;
   terminalResize(handle: number, cols: number, rows: number): Promise<void>;
@@ -148,6 +180,9 @@ const tauriBackend: Backend = {
     return typeof picked === "string" ? picked : null;
   },
   openRepo: (repo, profile, approve) => invoke<OpenResult>("open_repo", { repo, profile, approve }),
+  sessionLog: (session, tail, category) => invoke<LogEntry[]>("session_log", { session, tail, category }),
+  allowHostPreview: (repo, profile, host) => invoke<AllowPreview>("allow_host_preview", { repo, profile, host }),
+  allowHostSave: (repo, profile, host, before) => invoke("allow_host_save", { repo, profile, host, before }),
   terminalAttach: (session, cols, rows, onEvent) => {
     const onEventChannel = new Channel<TermEvent>();
     onEventChannel.onmessage = onEvent;
@@ -178,6 +213,9 @@ const unavailable: Backend = {
   resolveSpec: noBackend,
   pickRepo: noBackend,
   openRepo: noBackend,
+  sessionLog: noBackend,
+  allowHostPreview: noBackend,
+  allowHostSave: noBackend,
   terminalAttach: noBackend,
   terminalInput: noBackend,
   terminalResize: noBackend,

@@ -48,6 +48,9 @@ struct Sandbox {
     spec: SandboxSpec,
     info: SandboxInfo,
     listening: Vec<ListeningPort>,
+    /// Commands "run by bash" in the sandbox, as agentd's hook would note
+    /// them: (unix micros, cwd, command).
+    noted: Vec<(u64, String, String)>,
 }
 
 #[derive(Default)]
@@ -209,6 +212,16 @@ impl FakeDriver {
             .ok_or_else(|| DriverError::NotFound(name.into()))
     }
 
+    /// Pretend bash ran `cmd` in `cwd` inside the sandbox, so agentd's
+    /// command collector finds it (as `/tmp/.agentd-commands/*.cmd`).
+    pub fn note_command(&self, name: &str, cwd: &str, cmd: &str) {
+        let micros = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_micros() as u64)
+            .unwrap_or(1);
+        let _ = self.with(name, |s| s.noted.push((micros, cwd.into(), cmd.into())));
+    }
+
     /// The spec a sandbox was created from.
     pub fn sandbox_spec(&self, name: &str) -> Option<SandboxSpec> {
         self.state
@@ -316,6 +329,7 @@ impl SandboxDriver for FakeDriver {
                 spec: spec.clone(),
                 info: info.clone(),
                 listening: vec![],
+                noted: vec![],
             },
         );
         Ok(info)
@@ -407,6 +421,29 @@ impl SandboxDriver for FakeDriver {
             args.drain(..4);
         }
         let control = Arc::new(FakeControl::default());
+
+        // agentd's command collector: hand over (and forget) noted commands.
+        if let ["sh", "-c", script] = args.as_slice()
+            && script.contains(".agentd-commands")
+        {
+            let noted = self.with(name, |s| std::mem::take(&mut s.noted))?;
+            let out: String = noted
+                .iter()
+                .enumerate()
+                .map(|(i, (us, cwd, cmd))| {
+                    let mut body = cwd.as_bytes().to_vec();
+                    body.push(0);
+                    body.extend_from_slice(cmd.as_bytes());
+                    format!("{us}-{i}.cmd {}\n", base64(&body))
+                })
+                .collect();
+            *control.code.lock().unwrap() = Some(0);
+            return Ok(ExecSession {
+                stdin: Box::pin(tokio::io::sink()),
+                output: stream::iter(vec![Ok(ExecOutput::Stdout(Bytes::from(out)))]).boxed(),
+                control,
+            });
+        }
 
         // `cat` with no args: echo stdin back until EOF.
         if args == ["cat"] {
@@ -644,6 +681,25 @@ const BASE_ROOT: &[&str] = &[
     "bin", "boot", "dev", "etc", "home", "lib", "media", "mnt", "opt", "proc", "root", "run",
     "sbin", "srv", "sys", "tmp", "usr", "var",
 ];
+
+/// Standard base64 with padding (what `base64 -w0` prints).
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = ((c[0] as u32) << 16)
+            | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+            | (*c.get(2).unwrap_or(&0) as u32);
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
 
 fn simulate(sb: &Sandbox, args: &[&str]) -> (i64, Vec<u8>, Vec<u8>) {
     match args {

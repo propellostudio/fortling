@@ -51,11 +51,14 @@ crates/
                              127.0.0.1:7770, host rewrite, WebSocket pass-through (D43)
     src/lifecycle.rs         up/status/stop/down/exec/attach/logs commands
     src/fetch.rs             HTTPS GET for `agentd catalog update <url>`
+    src/activity.rs          the session log: append/tail/categories, workspace
+                             watchers, the in-sandbox command hook and collector
 app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/backend.ts         The only module that talks to the host (IPC today,
                              daemon HTTP for the future web console)
   src/lib/Terminal.svelte    xterm.js agent terminal (untrusted output; D38)
   src/lib/Preview.svelte     preview pane: tabs per port, the box the preview webview covers
+  src/lib/Activity.svelte    activity drawer: the session log, filters, "allow this host"
   src-tauri/                 Tauri backend: a daemon client over the Unix socket;
                              commands allowlisted in build.rs + capabilities (D37)
     src/preview.rs           the IPC-less preview child webview (D44)
@@ -180,6 +183,25 @@ layer), `egress` (start-up hosts, no credential), `credentials[]` (`id`,
 catalog is held until the user approves it for that keychain item: the secret
 is bound to approved hosts only, and `up` asks (D51–D53, docs/CATALOG.md).
 
+## Session log and activity drawer (built, M6)
+
+```
+ proxy events (dns/tls/http, secret names) ──────────────┐ source egress
+ daemon: agentd exec, agent started/exited ──────────────┤ source agentd
+ host watcher on the workspace (1 s batches) ────────────┤ source workspace
+ bash in sandbox → BASH_ENV hook → /tmp/.agentd-commands │
+    └─ daemon collects every 2 s (sh script via exec) ───┤ source sandbox (untrusted)
+                                                         ▼
+                         <state>/logs/<id>.jsonl  ── GET /v1/sessions/{id}/log?tail&type
+                                                         │
+             agentd logs [--type …]          app: Activity drawer (polls 2 s, filters)
+                                                         │ blocked request: "Allow this host"
+                     spec::edit::allow_host (text edit, verified) → diff → write if unchanged
+                                                         │ widening → approval at up / Start
+```
+
+(D54–D56.)
+
 ## The spec pipeline (built)
 
 ```
@@ -294,6 +316,15 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
   and a start-up host; a new credential host waits for approval at `up`; a
   tampered, foreign-key or older catalog is refused and the last good one
   stays; an installed file edited on disk is ignored with a warning.
+- `crates/agentd/tests/activity.rs`: **M6** against the fake driver: every
+  log category (exec, agent start/exit, collected shell commands, workspace
+  files, blocked/allowed requests, secret names), and "allow this host" as a
+  one-line edit applied after approval. `crates/spec/src/edit.rs` covers the
+  edit on block, flow, empty and missing lists.
+- `crates/agentd/tests/activity_docker.rs`: **M6 acceptance** against Docker,
+  runc and gVisor: a real `bash -c` in the sandbox shows up as exec + shell
+  command + file + blocked + allowed request; `agentd allow` writes exactly
+  one line, `up` asks, and the host is reachable after approval.
 - `crates/agentd/tests/lifecycle.rs`: the M1 acceptance check through the real CLI
   and daemon processes, against the fake driver and (when reachable) Docker, plus
   the gVisor tier. `AGENTD_REQUIRE_DOCKER=1` / `AGENTD_REQUIRE_GVISOR=1` make

@@ -39,6 +39,7 @@ fn env(yaml: &str) -> Env {
             secrets: store.clone(),
             test_upstream_roots_pem: None,
             catalog_keys: vec![],
+            activity_poll: Duration::from_secs(3600),
         },
         reg,
     )

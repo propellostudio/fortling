@@ -57,6 +57,12 @@ pub async fn daemon() -> Result<()> {
             secrets: std::sync::Arc::new(agentd_secrets::SystemStore),
             test_upstream_roots_pem,
             catalog_keys: vec![],
+            activity_poll: Duration::from_millis(
+                std::env::var("AGENTD_ACTIVITY_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(2000),
+            ),
         },
         registry,
     )?;
@@ -315,12 +321,18 @@ pub async fn stop(spec_path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub async fn logs(spec_path: &Path, tail: usize, json: bool) -> Result<()> {
+pub async fn logs(
+    spec_path: &Path,
+    tail: usize,
+    category: Option<String>,
+    json: bool,
+) -> Result<()> {
     let id = agentd_api::session_id(spec_path);
+    let filter = category.map(|c| format!("&type={c}")).unwrap_or_default();
     let entries: Vec<serde_json::Value> = client()?
         .expect::<(), _>(
             Method::GET,
-            &format!("/v1/sessions/{id}/log?tail={tail}"),
+            &format!("/v1/sessions/{id}/log?tail={tail}{filter}"),
             None,
         )
         .await?;
@@ -391,6 +403,25 @@ pub fn format_log_entry(e: &serde_json::Value) -> String {
             )
         }
         "warning" => format!("{time} warning {}", s("message")),
+        "command" => {
+            let who = match (s("source"), s("via")) {
+                ("sandbox", _) => "shell",
+                (_, "exec") => "exec",
+                _ => "agent",
+            };
+            let extra = match (s("event"), e.get("exit").and_then(|v| v.as_i64())) {
+                ("started", _) => " (started)".to_string(),
+                ("exited", Some(c)) => format!(" (exited {c})"),
+                ("exited", None) => " (exited)".to_string(),
+                _ => String::new(),
+            };
+            let cmd = s("cmd").replace('\n', " ⏎ ");
+            format!("{time} command {who:5} {cmd}{extra}")
+        }
+        "file" => match e.get("count").and_then(|v| v.as_u64()) {
+            Some(n) => format!("{time} file    {n} changes under {}", s("path")),
+            None => format!("{time} file    {:<6} {}", s("op"), s("path")),
+        },
         _ => format!("{time} {e}"),
     }
 }

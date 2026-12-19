@@ -8,12 +8,14 @@
 //! - each agent's credential (from the agent catalog) and the per-user choice
 //!   of it ([`auth`]),
 //! - the typed, fully-resolved model ([`model`]),
-//! - repo inspection and the starter file written by `agentd init` ([`init`]).
+//! - repo inspection and the starter file written by `agentd init` ([`init`]),
+//! - comment-preserving edits such as "allow this host" ([`edit`]).
 //!
 //! It has no I/O beyond reading the repo for `init`, and no runtime dependencies.
 
 pub mod auth;
 pub use agentd_catalog as catalog;
+pub mod edit;
 pub mod error;
 pub use agentd_hostmatch as host;
 pub mod init;
