@@ -32,9 +32,11 @@ pub const BUILTIN_JSON: &str = include_str!("../../../catalog/agents.json");
 pub const FORMAT: u32 = 1;
 
 /// Ed25519 public keys (base64, 32 bytes) whose signatures make a catalog
-/// update acceptable. The private key is kept offline by the maintainers
-/// (docs/CATALOG.md); it is never in this repository.
-pub const TRUSTED_KEYS: &[&str] = &["fNbBdS9Xry0LWcOrbWtmzP0Z6TM6Snp1MWKIcNtMFvQ="];
+/// update acceptable. The maintainers create the key pair themselves, keep the
+/// private key offline, and add only the public key here (docs/CATALOG.md).
+/// Empty: this build accepts no catalog updates, only the built-in catalog
+/// and the local file.
+pub const TRUSTED_KEYS: &[&str] = &[];
 
 /// Largest catalog file accepted.
 pub const MAX_BYTES: usize = 1 << 20;
@@ -314,6 +316,11 @@ pub fn verify(bytes: &[u8], signature: &str, keys: &[[u8; 32]]) -> Result<(), Er
     let sig = B64
         .decode(signature.trim())
         .map_err(|_| Error("signature is not base64".into()))?;
+    if keys.is_empty() {
+        return err(
+            "this agentd trusts no catalog signing key yet, so it accepts no catalog updates (docs/CATALOG.md)",
+        );
+    }
     let ok = keys.iter().any(|k| {
         ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, k)
             .verify(bytes, &sig)

@@ -79,9 +79,12 @@ agentd catalog update https://<host>/agents.json   # reads agents.json.sig next 
 agentd catalog                                     # serial, source, agents, held hosts
 ```
 
-A new key: `agentd catalog keygen <file>` writes the private key (mode 0600)
-and prints the public key to add to `TRUSTED_KEYS`. Old agentd releases trust
-only the keys they shipped with.
+**Creating the key.** No key is trusted yet (`TRUSTED_KEYS` is empty), so
+this build accepts no updates. Create the key pair yourself, on the machine
+where the private key will live (not in a container or on a CI runner),
+for example `agentd catalog keygen ~/secure/agentd-catalog.pk8`: it writes the
+private key (mode 0600) and prints the public key. Add only the public key to
+`TRUSTED_KEYS`. Old agentd releases trust only the keys they shipped with.
 
 ## Local entries (users)
 

@@ -777,8 +777,8 @@ catalog. `format` lets a later agentd change the file; this one refuses formats
 it does not know rather than guessing.
 
 Signed rather than pinned by hash: a pinned hash would have to ship in agentd,
-which is the release this milestone avoids. The signing key is kept offline by
-the maintainers; `ring` (already in the tree through rustls) verifies, so no new
+which is the release this milestone avoids. The maintainers create the signing
+key themselves and keep it offline; agentd holds only public keys. `ring` (already in the tree through rustls) verifies, so no new
 dependency or license. `agentd catalog keygen` and `sign` are hidden maintainer
 commands.
 
@@ -827,7 +827,10 @@ rebuild their agent layer once after upgrading.
 - There is no default update URL yet: `agentd catalog update` takes a file or
   an https:// URL, with the signature at `<source>.sig`. Publishing a catalog
   (where, and who holds the key) is a release decision (docs/CATALOG.md).
-- One trusted key, no rotation or revocation list beyond shipping a new agentd.
+- No trusted key yet: the maintainers create the key pair outside this
+  repository and add only the public key. Until then
+  `agentd catalog update` refuses every update.
+- No rotation or revocation list beyond shipping a new agentd.
 - The app shows held hosts in the approval dialog and Connect panel, but has no
   catalog view or update button; that is the CLI's.
 - Every catalog agent is installed from npm.
