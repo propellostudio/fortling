@@ -640,3 +640,68 @@ only), so a page that fails to start is no longer a silent blank window.
   be configured for the preview URL.
 - Only the Docker driver implements `connect_port`.
 
+
+## D46. Base images hold toolchains; agent CLIs are per-agent, per-version layers
+
+The catalog (`base/node-24`, `base/python-3.13`, `base/go-1.25`) is a set of
+Dockerfiles compiled into `agentd` (`crates/agentd/src/images.rs`). The daemon
+builds them through the driver on first use (`build_image`, Docker's classic
+builder, so nothing needs BuildKit) and tags them `agentd-base-<name>:<hash>`,
+where the hash is over the Dockerfile. A changed Dockerfile is a new tag, so
+upgrades never reuse a stale image, and no registry is involved (a registry name
+could be squatted).
+
+Agent CLIs are not in the base. On `up`, the daemon adds a layer for the repo's
+`agent.name` at one exact version:
+`agentd-agent-<agent>:<version>-<base>-<basehash>`, `npm install -g pkg@version`
+then `<bin> --version` as a check. The version is `agent.version` from
+agent.yaml if set (exact semver only; it ends up in a Dockerfile, so ranges and
+anything else are rejected). Otherwise it is the version recorded in
+`<state>/agents.json`; on first use, the latest from `npm view` (run in a
+throwaway, unprivileged container from the base image) is recorded there.
+
+So a new CLI release needs no agentd release: `agentd agents update <agent>` (or
+the app's Update button) installs it outside any sandbox and makes it the
+default. Running sessions keep their version until the next `up` ("Restart agent
+to use X"), and repos that pin `agent.version` keep theirs. npm verifies each
+tarball against the integrity hash in the registry's metadata (there is no
+lockfile for a global install, so trust is in registry.npmjs.org over TLS). The install runs in
+a build container with the registry's network, never in a sandbox with the
+user's secrets.
+
+`custom` agents get the plain base image. Non-catalog images are used as they
+are, with a warning that agentd installs nothing in them.
+
+## D47. Per-repo volumes for the agent's home and package caches
+
+Each session gets two named volumes, `<id>-home` at `/home/agent` (replacing
+M1's tmpfs) and `<id>-cache` at `/var/cache/agentd`. npm, pip, Go and Yarn are
+pointed at the cache with environment variables. They are labelled with the
+session, survive `agentd down` and are removed by `agentd down --purge`. Before
+first use a one-shot container chowns each new volume to the sandbox user; it
+has only CAP_CHOWN and no network.
+
+Volumes are per repo, not shared: a cache shared between repos would let one
+repo's agent plant a poisoned package or a credential helper for another's. A
+persistent home also means Claude's first-run screens and settings stay, and so
+does anything an agent writes there. That is also why the home is per repo.
+`--purge` is the reset.
+
+## D48. `agent.version` changes wait for `up`
+
+A file edit that changes the image or agent version is reported as "needs
+restart" and is applied at the next `agentd up`. Building can take minutes, and
+replacing the agent's CLI mid-session would kill its terminal. The diff shows
+these changes as neutral: they do not widen access.
+
+## M5 known limits
+
+- Upstream images (`node:24-bookworm-slim`, `python:3.13-slim-bookworm`,
+  `golang:1.25-bookworm`) are pinned by tag, not digest. A release should pin
+  digests.
+- The first `up` of a repo builds the base and the agent layer, which takes 1–3
+  minutes. The app shows a spinner, not build progress.
+- Old agent layers are not garbage-collected. `docker image prune` with the
+  `dev.agentd.agent` label removes them.
+- `agentd agents --latest` and the app's update hint ask npm through a container
+  on the Docker host, so they need network there.

@@ -34,6 +34,9 @@ export interface SessionStatus {
   id: string;
   phase: "running" | "stopped" | "expired" | "missing" | "unknown";
   image: string;
+  agent: string;
+  agent_version: string | null;
+  agent_pinned: boolean;
   isolation: string;
   warnings: string[];
   last_error: string | null;
@@ -57,6 +60,13 @@ export type TermEvent =
   | { type: "exited"; code: number | null }
   | { type: "error"; message: string }
   | { type: "closed" };
+
+export interface AgentInfo {
+  name: string;
+  package: string;
+  current: string | null;
+  latest: string | null;
+}
 
 /** A dev server in the sandbox (daemon API shape). */
 export interface Preview {
@@ -91,6 +101,10 @@ export interface Backend {
   terminalRestart(handle: number): Promise<void>;
   /** Stop showing the terminal; the agent keeps running. */
   terminalDetach(handle: number): Promise<void>;
+  /** Agent CLIs; `latest` asks npm. */
+  agentsList(latest: boolean): Promise<AgentInfo[]>;
+  /** Install the latest version of an agent CLI; returns the version. */
+  agentUpdate(name: string): Promise<string | null>;
   previewList(session: string): Promise<PreviewList>;
   previewSetRewrite(session: string, port: number, rewriteHost: boolean): Promise<Preview>;
   /** Show a preview URL in the isolated preview webview, placed at `bounds`. */
@@ -117,6 +131,9 @@ const tauriBackend: Backend = {
   terminalResize: (handle, cols, rows) => invoke("terminal_resize", { handle, cols, rows }),
   terminalRestart: (handle) => invoke("terminal_restart", { handle }),
   terminalDetach: (handle) => invoke("terminal_detach", { handle }),
+  agentsList: (latest) => invoke<AgentInfo[]>("agents_list", { latest }),
+  agentUpdate: async (name) =>
+    (await invoke<{ agent: AgentInfo }>("agent_update", { name })).agent.current,
   previewList: (session) => invoke<PreviewList>("preview_list", { session }),
   previewSetRewrite: (session, port, rewriteHost) =>
     invoke<Preview>("preview_set_rewrite", { session, port, rewriteHost }),
@@ -137,6 +154,8 @@ const unavailable: Backend = {
   terminalResize: noBackend,
   terminalRestart: noBackend,
   terminalDetach: noBackend,
+  agentsList: noBackend,
+  agentUpdate: noBackend,
   previewList: noBackend,
   previewSetRewrite: noBackend,
   previewShow: noBackend,

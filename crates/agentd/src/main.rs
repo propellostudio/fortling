@@ -88,6 +88,19 @@ enum Command {
     Down {
         #[arg(long, short)]
         file: Option<PathBuf>,
+        /// Also delete the repo's agent home and package-cache volumes.
+        #[arg(long)]
+        purge: bool,
+    },
+    /// Agent CLIs: installed versions, and installing new ones.
+    Agents {
+        #[command(subcommand)]
+        command: Option<AgentsCommand>,
+        /// Also ask npm for the latest versions.
+        #[arg(long)]
+        latest: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Run a command in this repo's sandbox.
     Exec {
@@ -131,6 +144,18 @@ enum Command {
     Secrets {
         #[command(subcommand)]
         command: SecretsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentsCommand {
+    /// Install a version (default: the latest) and make it the default.
+    Update {
+        /// claude-code, codex, gemini-cli or opencode.
+        name: String,
+        /// Exact version, e.g. 2.1.4.
+        #[arg(long)]
+        version: Option<String>,
     },
 }
 
@@ -210,12 +235,24 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .block_on(lifecycle::stop(&path))
                 .map(|_| ExitCode::SUCCESS)
         }
-        Command::Down { file } => {
+        Command::Down { file, purge } => {
             let path = spec_path(file.as_deref())?;
             rt()?
-                .block_on(lifecycle::down(&path))
+                .block_on(lifecycle::down(&path, purge))
                 .map(|_| ExitCode::SUCCESS)
         }
+        Command::Agents {
+            command,
+            latest,
+            json,
+        } => match command {
+            None => rt()?
+                .block_on(lifecycle::agents(latest, json))
+                .map(|_| ExitCode::SUCCESS),
+            Some(AgentsCommand::Update { name, version }) => rt()?
+                .block_on(lifecycle::update_agent(&name, version))
+                .map(|_| ExitCode::SUCCESS),
+        },
         Command::Exec {
             file,
             tty,

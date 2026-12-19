@@ -7,10 +7,12 @@
 //! | GET    | /v1/sessions                  | → `Vec<`[`SessionStatus`]`>` |
 //! | GET    | /v1/sessions/{id}             | → [`SessionStatus`]        |
 //! | POST   | /v1/sessions/{id}/stop        | → [`SessionStatus`]        |
-//! | POST   | /v1/sessions/{id}/down        | → 204                      |
+//! | POST   | /v1/sessions/{id}/down        | → [`DownResponse`] (`?purge=1`: also volumes) |
 //! | GET    | /v1/sessions/{id}/exec        | WebSocket, see [`exec`]    |
 //! | GET    | /v1/sessions/{id}/agent       | WebSocket, see [`agent`]   |
 //! | GET    | /v1/sessions/{id}/log         | → `Vec<serde_json::Value>` (`?tail=N`) |
+//! | GET    | /v1/agents                    | → `Vec<`[`AgentInfo`]`>` (`?latest=1` asks npm) |
+//! | POST   | /v1/agents/{name}/update      | [`AgentUpdate`] → [`AgentUpdated`] (builds; minutes) |
 //! | GET    | /v1/sessions/{id}/previews    | → `Vec<`[`Preview`]`>`     |
 //! | POST   | /v1/sessions/{id}/previews/{port} | [`PreviewSettings`] → [`Preview`] |
 //!
@@ -37,6 +39,39 @@ pub struct Version {
     /// Port of the preview server on 127.0.0.1, if it is running.
     #[serde(default)]
     pub preview_port: Option<u16>,
+}
+
+/// An agent CLI agentd can install (`GET /v1/agents`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    /// `agent.name`, e.g. `claude-code`.
+    pub name: String,
+    /// npm package.
+    pub package: String,
+    /// The version unpinned repos use (installed last).
+    pub current: Option<String>,
+    /// Newest on npm (`?latest=1` only).
+    pub latest: Option<String>,
+}
+
+/// Body of `POST /v1/agents/{name}/update`. No version: the latest.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentUpdate {
+    pub version: Option<String>,
+}
+
+/// Reply of `POST /v1/agents/{name}/update`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentUpdated {
+    pub agent: AgentInfo,
+    /// What was installed, e.g. "installed claude-code 2.1.9 on base/node-24".
+    pub actions: Vec<String>,
+}
+
+/// Reply of `POST /v1/sessions/{id}/down?purge=1`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownResponse {
+    pub removed_volumes: Vec<String>,
 }
 
 /// A dev server in a sandbox, reachable at `url` (see `GET .../previews`).
@@ -116,6 +151,15 @@ pub struct SessionStatus {
     /// Runtime id of the sandbox (changes when it is recreated).
     pub sandbox_id: Option<String>,
     pub image: String,
+    /// `agent.name` and the CLI version installed in the image (if agentd
+    /// installed one).
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub agent_version: Option<String>,
+    /// agent.yaml pins `agent.version` (updates do not apply to this repo).
+    #[serde(default)]
+    pub agent_pinned: bool,
     pub isolation: String,
     pub cpus: f64,
     pub memory_bytes: u64,

@@ -344,10 +344,12 @@ fn suite(isolation: &str) {
         "real key found in sandbox files: {found}"
     );
 
-    // Mounts: only the workspace, plus read-only trust files and resolv.conf.
+    // Mounts: only the workspace, the repo's home and cache volumes, plus
+    // read-only trust files and resolv.conf.
     let (_, mountinfo, _) = sb.exec(&["cat", "/proc/self/mountinfo"]);
     let bad = host_mounts_outside_workspace(&mountinfo);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert_session_volumes(&st.id);
 
     // 2. DNS: allowed names resolve to the proxy; nothing else resolves, by any path.
     let dns = sb.node(DNS_JS, &[]);

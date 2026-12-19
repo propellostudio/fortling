@@ -1,29 +1,27 @@
 #!/usr/bin/env bash
-# Build agentd's images into the local Docker engine. agentd never pulls these
-# from a registry: a registry name could be squatted.
+# Build agentd's helper image into the local Docker engine (development; a
+# release will ship the binaries instead). agentd never pulls it from a
+# registry: a registry name could be squatted.
 #
-#   scripts/build-images.sh [proxy] [node-24] [-- extra docker build args...]
+#   scripts/build-images.sh [-- extra docker build args...]
 #
-# With no names, builds all of them:
-#   agentd-proxy:<version>    the egress proxy sidecar (images/proxy)
-#   agentd-node-24:<version>  catalog image base/node-24, agent CLIs included
+#   agentd-proxy:<version>   egress proxy sidecar + preview relay (images/proxy)
+#
+# The sandbox images (base/node-24, base/python-3.13, base/go-1.25) and agent
+# CLI layers are built by the daemon itself on first use (D46).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml")
 : "${VERSION:?cannot read the workspace version}"
 
-names=()
-while [[ $# -gt 0 && "$1" != "--" ]]; do names+=("$1"); shift; done
-[[ "${1:-}" == "--" ]] && shift
-[[ ${#names[@]} -eq 0 ]] && names=(proxy node-24)
-
-for name in "${names[@]}"; do
-  case "$name" in
-    proxy)   context="$ROOT" ;;              # builds the Rust binary from this repo
-    node-24) context="$ROOT/images/node-24" ;;
-    *) echo "unknown image '$name' (known: proxy node-24)" >&2; exit 2 ;;
+while [[ $# -gt 0 && "$1" != "--" ]]; do
+  case "$1" in
+    proxy) shift ;;
+    *) echo "unknown image '$1': only 'proxy' is built here; the daemon builds the base images" >&2; exit 2 ;;
   esac
-  tag="agentd-$name:$VERSION"
-  echo "==> $tag" >&2
-  DOCKER_BUILDKIT=1 docker build -f "$ROOT/images/$name/Dockerfile" -t "$tag" "$@" "$context"
 done
+[[ "${1:-}" == "--" ]] && shift
+
+tag="agentd-proxy:$VERSION"
+echo "==> $tag" >&2
+DOCKER_BUILDKIT=1 docker build -f "$ROOT/images/proxy/Dockerfile" -t "$tag" "$@" "$ROOT"

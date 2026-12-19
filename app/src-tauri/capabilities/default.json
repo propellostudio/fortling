@@ -9,6 +9,8 @@
     "core:default",
     "dialog:allow-open",
     "allow-ui-log",
+    "allow-agents-list",
+    "allow-agent-update",
     "allow-resolve-spec",
     "allow-open-repo",
     "allow-terminal-attach",

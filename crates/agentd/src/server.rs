@@ -8,7 +8,7 @@ use agentd_api::{ErrorBody, UpRequest, Version, agent, exec};
 use agentd_driver::ExecOutput;
 use anyhow::{Context, Result, bail};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -39,6 +39,8 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/sessions/{id}", get(status))
         .route("/v1/sessions/{id}/stop", post(stop))
         .route("/v1/sessions/{id}/down", post(down))
+        .route("/v1/agents", get(agents))
+        .route("/v1/agents/{name}/update", post(update_agent))
         .route("/v1/sessions/{id}/exec", get(exec_ws))
         .route("/v1/sessions/{id}/agent", get(agent_ws))
         .route("/v1/sessions/{id}/log", get(log))
@@ -84,11 +86,47 @@ async fn stop(State(d): State<AppState>, UrlPath(id): UrlPath<String>) -> Respon
     }
 }
 
-async fn down(State(d): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
-    match d.down(&id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => err(StatusCode::NOT_FOUND, format!("no session '{id}'")),
+#[derive(serde::Deserialize)]
+struct DownQuery {
+    #[serde(default)]
+    purge: Option<u8>,
+}
+
+async fn down(
+    State(d): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<DownQuery>,
+) -> Response {
+    match d.down_with(&id, q.purge == Some(1)).await {
+        Ok(Some(removed_volumes)) => {
+            Json(agentd_api::DownResponse { removed_volumes }).into_response()
+        }
+        Ok(None) => err(StatusCode::NOT_FOUND, format!("no session '{id}'")),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AgentsQuery {
+    #[serde(default)]
+    latest: Option<u8>,
+}
+
+async fn agents(State(d): State<AppState>, Query(q): Query<AgentsQuery>) -> Response {
+    match d.agents(q.latest == Some(1)).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+async fn update_agent(
+    State(d): State<AppState>,
+    UrlPath(name): UrlPath<String>,
+    Json(body): Json<agentd_api::AgentUpdate>,
+) -> Response {
+    match d.update_agent(&name, body.version).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
 

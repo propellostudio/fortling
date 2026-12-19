@@ -3,7 +3,7 @@
 //! is listed without configuration and served at
 //! `http://<session>-<port>.localhost:<preview port>/`, WebSockets included.
 //!
-//! Needs a Docker engine and the agentd images (scripts/build-images.sh);
+//! Needs a Docker engine and the helper image (scripts/build-images.sh);
 //! `AGENTD_REQUIRE_DOCKER=1` turns a skip into a failure.
 
 mod common;
@@ -52,10 +52,8 @@ fn ready() -> bool {
         return false;
     }
     let version = env!("CARGO_PKG_VERSION");
-    for image in [
-        format!("agentd-node-24:{version}"),
-        format!("agentd-proxy:{version}"),
-    ] {
+    {
+        let image = format!("agentd-proxy:{version}");
         let ok = Command::new("docker")
             .args(["image", "inspect", &image])
             .output()

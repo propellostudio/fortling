@@ -145,6 +145,15 @@ pub fn diff(old: &ResolvedSpec, new: &ResolvedSpec) -> Vec<Change> {
             Direction::Neutral,
         );
     }
+    if oa.version != na.version {
+        let show = |v: &Option<String>| v.clone().unwrap_or_else(|| "installed".into());
+        add(
+            &mut out,
+            "agent.version",
+            format!("{} → {}", show(&oa.version), show(&na.version)),
+            Direction::Neutral,
+        );
+    }
     if oa.command != na.command {
         add(
             &mut out,

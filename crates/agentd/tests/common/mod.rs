@@ -49,6 +49,54 @@ pub fn host_mounts_outside_workspace(mountinfo: &str) -> Vec<String> {
     host_mounts_outside_workspace_impl(mountinfo)
 }
 
+/// The sandbox container mounts exactly its own home and cache volumes, and
+/// no other named volume.
+pub fn assert_session_volumes(id: &str) {
+    let out = Command::new("docker")
+        .args([
+            "inspect",
+            "--format",
+            "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}}={{.Destination}}\n{{end}}{{end}}",
+            id,
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "docker inspect {id} failed");
+    let mut got: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            format!("{id}-cache=/var/cache/agentd"),
+            format!("{id}-home=/home/agent")
+        ]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_session_volumes_are_allowed() {
+    let home = "435 420 252:0 /var/lib/docker/volumes/s1-home/_data /home/agent rw,relatime master:1 - ext4 /dev/sda rw";
+    let cache = "437 420 252:0 /var/lib/docker/volumes/s1-cache/_data /var/cache/agentd rw - ext4 /dev/sda rw";
+    let gvisor = "28 18 0:36 / /home/agent rw - 9p none rw,trans=fd";
+    assert!(host_mounts_outside_workspace(&format!("{home}\n{cache}\n{gvisor}")).is_empty());
+    for bad in [
+        // A host directory at the home target.
+        "1 2 252:0 /home/u /home/agent rw - ext4 /dev/sda rw",
+        // A volume elsewhere, or the wrong volume at a target.
+        "1 2 252:0 /var/lib/docker/volumes/s1-home/_data /etc/x rw - ext4 /dev/sda rw",
+        "1 2 252:0 /var/lib/docker/volumes/s1-cache/_data /home/agent rw - ext4 /dev/sda rw",
+        "1 2 252:0 /var/lib/docker/volumes/../../../root-home/_data /home/agent rw - ext4 /dev/sda rw",
+        "1 2 0:36 / /etc/x rw - 9p none rw",
+    ] {
+        assert_eq!(host_mounts_outside_workspace(bad).len(), 1, "{bad}");
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn runtime_binary_must_be_read_only() {
@@ -76,6 +124,21 @@ fn host_mounts_outside_workspace_impl(mountinfo: &str) -> Vec<String> {
             .get(5)
             .is_some_and(|o| o.split(',').any(|f| f == "ro"));
         if RUNTIME_BINARIES_RO.contains(&mountpoint) && readonly {
+            continue;
+        }
+        // The per-repo home and cache (D47): Docker named volumes at exactly
+        // these targets. runc shows the volume's path; gVisor serves it over
+        // 9p from "/". `assert_session_volumes` checks which volumes they are.
+        let root = fields[3];
+        let volume = |suffix: &str| {
+            root.strip_prefix("/var/lib/docker/volumes/")
+                .and_then(|r| r.strip_suffix(&format!("{suffix}/_data")))
+                .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+                || (fstype == "9p" && root == "/")
+        };
+        if (mountpoint == "/home/agent" && volume("-home"))
+            || (mountpoint == "/var/cache/agentd" && volume("-cache"))
+        {
             continue;
         }
         let in_workspace = mountpoint == "/workspace" || mountpoint.starts_with("/workspace/");

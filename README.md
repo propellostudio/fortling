@@ -26,19 +26,23 @@ agentd validate                                # schema + merge checks
 agentd resolve [--profile ci] [--format json]  # final values, and which layer set each
 agentd schema                                  # prints schema/agent.schema.json
 
-scripts/build-images.sh                        # once: builds the proxy + base/node-24 images locally
+scripts/build-images.sh                        # once: builds the helper image (proxy + preview relay)
 claude setup-token                             # on the host, with a Claude subscription
 agentd secrets set keychain://agentd/claude-oauth-token  # paste that token (no echo)
 agentd secrets check                           # do all of agent.yaml's secrets resolve?
 
 agentd daemon &                                # needs Docker (DOCKER_HOST or default socket)
 agentd up                                      # create/update the sandbox; asks before widening
+                                               # (first run builds base/<image> + the agent CLI: 1–3 min)
 agentd attach                                  # the agent's terminal (Ctrl-] detaches; it keeps running)
 agentd exec -- ls /                            # run a command inside (-t for a terminal)
 agentd status                                  # phase, resources, expiry, pending edits
 agentd previews                                # dev servers in the sandbox and their preview URLs
 agentd logs                                    # egress log: allowed and blocked, with the rule
-agentd stop | agentd down                      # stop (keep) or remove
+agentd stop | agentd down                      # stop (keep) or remove; home and caches are kept
+agentd down --purge                            # also remove this repo's home and cache volumes
+agentd agents [--latest]                       # agent CLI versions (latest asks npm)
+agentd agents update claude-code               # install the latest; sessions switch at the next `up`
 ```
 
 ## Develop

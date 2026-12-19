@@ -123,6 +123,25 @@ The pane in the main UI is an empty box; the host lays the preview webview over
 it and moves it when the layout changes. "Open in browser" hands the validated
 URL to the system browser, which reaches the same server (D42–D44).
 
+## Images, agent CLIs and caches (built, M5)
+
+```
+ agent.yaml runtime.image: base/node-24        agent: { name: claude-code, version?: 2.1.4 }
+   │                                                     │
+   ▼ images.rs (Dockerfiles compiled in)                 ▼ version: pinned › agents.json › npm view
+ agentd-base-node-24:<dockerfile hash>   ──FROM──▶  agentd-agent-claude-code:<ver>-node-24-<hash>
+   built by the daemon via driver.build_image          npm install -g @anthropic-ai/claude-code@<ver>
+                                                           │
+ sandbox ◀────────────────────────────────────────────────┘
+   /home/agent        ← volume <id>-home   (kept across down/up; down --purge removes)
+   /var/cache/agentd  ← volume <id>-cache  (npm, pip, go mod/build, yarn)
+```
+
+`agentd agents update <agent>` / `POST /v1/agents/{name}/update` builds the
+layer for the bases in use and records the version as the default. Sessions
+switch at their next `up`. The session status carries `agent_version`, so the
+app can offer "Update to X" and "Restart agent to use X" (D46–D48).
+
 ## The spec pipeline (built)
 
 ```

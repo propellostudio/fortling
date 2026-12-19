@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::egress::{self, SessionFiles};
+use crate::images;
 use crate::preview;
 use crate::sandbox::{self, Desired, HostContext, NetPlan};
 use crate::terminal;
@@ -69,6 +70,10 @@ struct Record {
     /// life of the session so the sandbox's environment does not change.
     #[serde(default)]
     placeholders: BTreeMap<String, String>,
+    /// The image resolved at `agentd up` (catalog + agent layer). Absent in
+    /// records written before M5.
+    #[serde(default)]
+    image: Option<images::Resolved>,
 }
 
 /// What a proxied sandbox needs: how to build it, and what to tell its proxy.
@@ -107,6 +112,7 @@ pub struct Daemon {
     egress: egress::Controller,
     terminals: terminal::Terminals,
     previews: preview::Previews,
+    versions: images::Versions,
 }
 
 /// Digest of a resolved spec, used to bind an approval to exactly what was shown.
@@ -157,6 +163,7 @@ impl Daemon {
         }
         let egress = egress::Controller::new(&cfg.state_dir);
         Ok(Arc::new(Self {
+            versions: images::Versions::new(&cfg.state_dir),
             cfg,
             registry,
             sessions: Mutex::new(sessions),
@@ -370,8 +377,12 @@ impl Daemon {
             .map_err(|e| UpError::Invalid(anyhow!(e)))?;
         let id = agentd_api::session_id(&spec_path);
 
-        let mut sessions = self.sessions.lock().await;
-        let existing = sessions.get(&id).map(|s| s.record.clone());
+        let existing = self
+            .sessions
+            .lock()
+            .await
+            .get(&id)
+            .map(|s| s.record.clone());
         let applied = existing
             .as_ref()
             .map(|r| r.applied.clone())
@@ -391,6 +402,20 @@ impl Daemon {
         let driver = self
             .driver(&spec.runtime.driver)
             .map_err(UpError::Invalid)?;
+        // Build or find the image first, without holding the sessions lock: a
+        // first build takes minutes.
+        let mut build_actions = vec![];
+        let mut image_warnings = vec![];
+        let image = images::resolve(
+            driver.as_ref(),
+            &spec,
+            &self.versions,
+            &mut build_actions,
+            &mut image_warnings,
+        )
+        .await
+        .map_err(UpError::Invalid)?;
+        let mut sessions = self.sessions.lock().await;
         // Switching drivers: remove the sandbox from the old one first.
         if let Some(old) = &existing
             && old.driver != spec.runtime.driver
@@ -413,9 +438,11 @@ impl Daemon {
             &spec,
             &host,
             prepared.as_ref().map(|p| &p.plan),
+            &image,
         )
         .map_err(UpError::Invalid)?;
-        let mut actions = apply(driver.as_ref(), &desired).await?;
+        let mut actions = build_actions;
+        actions.extend(apply(driver.as_ref(), &desired).await?);
         if let Some(p) = &prepared {
             self.push_egress(driver.as_ref(), &id, &spec, p).await?;
             actions.push(egress_summary(&spec));
@@ -432,9 +459,11 @@ impl Daemon {
             desired_running: true,
             expired: false,
             placeholders: prepared.map(|p| p.plan.placeholders).unwrap_or_default(),
+            image: Some(image),
         };
         self.save(&record)?;
         let mut warnings = spec_warnings;
+        warnings.extend(image_warnings);
         warnings.extend(desired.warnings);
         sessions.insert(
             id.clone(),
@@ -489,15 +518,126 @@ impl Daemon {
 
     /// Destroy the sandbox and forget the session. Returns false if unknown.
     pub async fn down(&self, id: &str) -> Result<bool> {
+        self.down_with(id, false).await.map(|r| r.is_some())
+    }
+
+    /// Remove the sandbox; with `purge`, also its home and cache volumes.
+    /// Returns the volumes removed, or `None` if there was no such session.
+    pub async fn down_with(&self, id: &str, purge: bool) -> Result<Option<Vec<String>>> {
         let mut sessions = self.sessions.lock().await;
         let Some(s) = sessions.get(id) else {
-            return Ok(false);
+            return Ok(None);
         };
-        self.driver(&s.record.driver)?.destroy(id).await?;
+        let driver = self.driver(&s.record.driver)?;
+        driver.destroy(id).await?;
+        let removed = if purge {
+            driver.remove_volumes(id).await?
+        } else {
+            vec![]
+        };
         self.egress.forget(id).await;
         sessions.remove(id);
         self.forget(id);
-        Ok(true)
+        Ok(Some(removed))
+    }
+
+    /// The driver for agentd's own tool runs and builds outside a session.
+    fn tool_driver(&self) -> Result<Arc<dyn SandboxDriver>> {
+        self.registry
+            .get("docker")
+            .or_else(|| {
+                self.registry
+                    .names()
+                    .first()
+                    .and_then(|n| self.registry.get(n))
+            })
+            .ok_or_else(|| anyhow!("no sandbox driver available"))
+    }
+
+    /// Known agent CLIs, their installed versions and (optionally) the latest.
+    pub async fn agents(&self, check_latest: bool) -> Result<Vec<agentd_api::AgentInfo>> {
+        let driver = if check_latest {
+            Some(self.tool_driver()?)
+        } else {
+            None
+        };
+        let mut out = vec![];
+        for a in images::AGENTS {
+            let latest = match &driver {
+                Some(d) => Some(images::latest(d.as_ref(), "node-24", a).await?),
+                None => None,
+            };
+            out.push(agentd_api::AgentInfo {
+                name: a.name.into(),
+                package: a.package.into(),
+                current: self.versions.current(a.name),
+                latest,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Install `version` (default: the latest) of agent `name` for every
+    /// catalog image a session uses it with (or base/node-24), and make it the
+    /// version unpinned repos get. Running sessions switch at their next `up`.
+    pub async fn update_agent(
+        &self,
+        name: &str,
+        version: Option<String>,
+    ) -> Result<agentd_api::AgentUpdated> {
+        let agent = images::agent_cli(name).ok_or_else(|| {
+            anyhow!(
+                "unknown agent '{name}' (known: {})",
+                images::AGENTS.map(|a| a.name).join(", ")
+            )
+        })?;
+        let driver = self.tool_driver()?;
+        let version = match version {
+            Some(v) if images::valid_version(&v) => v,
+            Some(v) => bail!("'{v}' is not an exact version (e.g. 2.1.4)"),
+            None => images::latest(driver.as_ref(), "node-24", agent).await?,
+        };
+        let mut bases: Vec<String> = {
+            let sessions = self.sessions.lock().await;
+            sessions
+                .values()
+                .filter(|s| s.record.applied.agent.name == name)
+                .filter_map(|s| s.record.applied.runtime.image.strip_prefix("base/"))
+                .filter(|b| images::base_tag(b).is_some())
+                .map(str::to_string)
+                .collect()
+        };
+        if bases.is_empty() {
+            bases.push("node-24".into());
+        }
+        bases.sort();
+        bases.dedup();
+        let mut actions = vec![];
+        for base in &bases {
+            if let Some(req) = images::base_build(base)
+                && driver.build_image(&req).await?
+            {
+                actions.push(format!("built image base/{base}"));
+            }
+            let req = images::agent_build(base, agent, &version)?;
+            if driver
+                .build_image(&req)
+                .await
+                .with_context(|| format!("installing {} {version}", agent.package))?
+            {
+                actions.push(format!("installed {name} {version} on base/{base}"));
+            }
+        }
+        self.versions.set(name, &version)?;
+        Ok(agentd_api::AgentUpdated {
+            agent: agentd_api::AgentInfo {
+                name: name.into(),
+                package: agent.package.into(),
+                current: Some(version),
+                latest: None,
+            },
+            actions,
+        })
     }
 
     pub fn previews(&self) -> &preview::Previews {
@@ -669,6 +809,9 @@ impl Daemon {
                 .as_ref()
                 .map(|i| i.image.clone())
                 .unwrap_or_else(|| r.applied.runtime.image.clone()),
+            agent: r.applied.agent.name.clone(),
+            agent_version: r.image.as_ref().and_then(|i| i.agent_version.clone()),
+            agent_pinned: r.applied.agent.version.is_some(),
             isolation: info
                 .as_ref()
                 .map(|i| i.isolation.to_string())
@@ -754,12 +897,30 @@ impl Daemon {
                 tracing::info!(session = %r.id, "sandbox missing or stopped: reconciling");
                 let host = self.host_context(driver.as_ref()).await?;
                 let p = self.prepare(&r.id, &r.applied, &r.placeholders).await?;
+                let image = match &r.image {
+                    Some(i) if i.key == images::key(&r.applied) => i.clone(),
+                    // Records from before M5: resolve (and build) now.
+                    _ => {
+                        let i = images::resolve(
+                            driver.as_ref(),
+                            &r.applied,
+                            &self.versions,
+                            &mut vec![],
+                            &mut vec![],
+                        )
+                        .await?;
+                        r.image = Some(i.clone());
+                        self.save(r)?;
+                        i
+                    }
+                };
                 let desired = sandbox::build(
                     &r.id,
                     &r.spec_path,
                     &r.applied,
                     &host,
                     p.as_ref().map(|p| &p.plan),
+                    &image,
                 )?;
                 apply(driver.as_ref(), &desired).await?;
                 if let Some(p) = &p {
@@ -838,6 +999,18 @@ impl Daemon {
             });
             return Ok(());
         }
+        // A different image or agent CLI means building and recreating: that
+        // waits for `agentd up`, like other changes that restart the agent.
+        let image = match &r.image {
+            Some(i) if i.key == images::key(&spec) => i.clone(),
+            _ => {
+                s.pending = Some(Pending {
+                    reason: PendingReason::NeedsRestart,
+                    changes,
+                });
+                return Ok(());
+            }
+        };
         let driver = self.driver(&r.driver)?;
         let host = self.host_context(driver.as_ref()).await?;
         let prepared = self.prepare(&r.id, &spec, &r.placeholders).await?;
@@ -847,6 +1020,7 @@ impl Daemon {
             &spec,
             &host,
             prepared.as_ref().map(|p| &p.plan),
+            &image,
         )?;
         let tightens = changes.iter().any(|c| c.direction == Direction::Tighten);
         let in_place = match driver.inspect(&r.id).await? {

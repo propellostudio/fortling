@@ -35,6 +35,9 @@ pub enum Preset {
 pub struct Agent {
     pub name: String,
     pub command: Vec<String>,
+    /// Exact CLI version to install; `None`: the version currently installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     #[serde(default)]
     pub env: IndexMap<String, String>,
 }
@@ -181,6 +184,12 @@ impl ResolvedSpec {
         let mut warnings = vec![];
         self.runtime.resources.memory_bytes()?;
         self.runtime.resources.timeout_duration()?;
+        if self.agent.name == "custom" && self.agent.version.is_some() {
+            return Err(Error::Invalid(
+                "agent.version applies to known agents, not 'custom' (install it in your image)"
+                    .into(),
+            ));
+        }
         if self.agent.name == "custom" && self.agent.command.is_empty() {
             return Err(Error::Invalid(
                 "agent 'custom' requires agent.command".into(),

@@ -394,12 +394,73 @@ pub fn format_log_entry(e: &serde_json::Value) -> String {
     }
 }
 
-pub async fn down(spec_path: &Path) -> Result<()> {
+pub async fn down(spec_path: &Path, purge: bool) -> Result<()> {
     let id = agentd_api::session_id(spec_path);
-    client()?
-        .expect::<(), serde_json::Value>(Method::POST, &format!("/v1/sessions/{id}/down"), None)
-        .await?;
+    let path = if purge {
+        format!("/v1/sessions/{id}/down?purge=1")
+    } else {
+        format!("/v1/sessions/{id}/down")
+    };
+    let r: agentd_api::DownResponse = client()?.expect::<(), _>(Method::POST, &path, None).await?;
     println!("{id}: removed");
+    for v in r.removed_volumes {
+        println!("{id}: removed volume {v}");
+    }
+    if !purge {
+        println!("{id}: kept its home and package caches (agentd down --purge removes them)");
+    }
+    Ok(())
+}
+
+/// `agentd agents`: installed and (with `latest`) newest agent CLI versions.
+pub async fn agents(latest: bool, json: bool) -> Result<()> {
+    let path = if latest {
+        "/v1/agents?latest=1"
+    } else {
+        "/v1/agents"
+    };
+    let list: Vec<agentd_api::AgentInfo> =
+        client()?.expect::<(), _>(Method::GET, path, None).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+    for a in list {
+        let current = a.current.as_deref().unwrap_or("not installed");
+        match a.latest {
+            Some(l) if a.current.as_deref() != Some(l.as_str()) => {
+                println!(
+                    "{:<12} {current:<14} (latest {l}: agentd agents update {})",
+                    a.name, a.name
+                )
+            }
+            Some(_) => println!("{:<12} {current:<14} (latest)", a.name),
+            None => println!("{:<12} {current}", a.name),
+        }
+    }
+    Ok(())
+}
+
+/// `agentd agents update <name> [--version V]`.
+pub async fn update_agent(name: &str, version: Option<String>) -> Result<()> {
+    eprintln!(
+        "installing {name} {} (can take a few minutes)…",
+        version.as_deref().unwrap_or("(latest)")
+    );
+    let r: agentd_api::AgentUpdated = client()?
+        .expect(
+            Method::POST,
+            &format!("/v1/agents/{name}/update"),
+            Some(&agentd_api::AgentUpdate { version }),
+        )
+        .await?;
+    for a in &r.actions {
+        println!("{a}");
+    }
+    println!(
+        "{name} {} is now the default; sessions switch at their next `agentd up` (repos that pin agent.version keep theirs)",
+        r.agent.current.unwrap_or_default()
+    );
     Ok(())
 }
 

@@ -95,6 +95,25 @@ pub struct Mount {
     pub readonly: bool,
 }
 
+/// A named volume owned by agentd (per-repo caches and agent home). Created on
+/// first use, labelled with the session, owned by the sandbox user, and kept
+/// when the sandbox is destroyed ([`SandboxDriver::remove_volumes`] deletes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VolumeMount {
+    pub name: String,
+    pub target: String,
+}
+
+/// An image to build on this machine from a Dockerfile with no build context.
+/// The build itself has network access (package installs); nothing from the
+/// sandbox or the host goes into it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildRequest {
+    pub tag: String,
+    pub dockerfile: String,
+    pub labels: BTreeMap<String, String>,
+}
+
 /// A tmpfs mount (scratch space that never touches the host).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tmpfs {
@@ -158,6 +177,8 @@ pub struct SandboxSpec {
     pub isolation: Isolation,
     pub resources: Resources,
     pub mounts: Vec<Mount>,
+    #[serde(default)]
+    pub volumes: Vec<VolumeMount>,
     pub tmpfs: Vec<Tmpfs>,
     pub network: NetworkSpec,
     /// Environment for every process in the sandbox. Never contains real secrets.
@@ -350,6 +371,24 @@ pub trait SandboxDriver: Send + Sync {
 
     /// TCP ports processes in the sandbox are listening on.
     async fn list_listening_ports(&self, name: &str) -> Result<Vec<ListeningPort>>;
+
+    /// Build `req` unless an image with its tag already exists. Returns whether
+    /// it built.
+    async fn build_image(&self, _req: &BuildRequest) -> Result<bool> {
+        Err(self.unsupported("build_image"))
+    }
+
+    /// Run `cmd` once in a throwaway container of `image` (non-root, with
+    /// network, no mounts) and return its stdout. For agentd's own lookups
+    /// (`npm view ...`), never for agent code.
+    async fn run_tool(&self, _image: &str, _cmd: Vec<String>) -> Result<String> {
+        Err(self.unsupported("run_tool"))
+    }
+
+    /// Delete the volumes created for sandbox `name`. Returns their names.
+    async fn remove_volumes(&self, _name: &str) -> Result<Vec<String>> {
+        Err(self.unsupported("remove_volumes"))
+    }
 
     /// Open a connection to `port` inside the sandbox, including servers bound
     /// to its loopback only. Needs a sandbox created with a `helper_image` (or a

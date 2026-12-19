@@ -44,11 +44,13 @@ use bollard::exec::{StartExecOptions, StartExecResults};
 use bollard::models::{
     ContainerCreateBody, ContainerUpdateBody, EndpointSettings, ExecConfig, HostConfig,
     Mount as DMount, MountTmpfsOptions, MountType, NetworkConnectRequest, NetworkCreateRequest,
+    VolumeCreateRequest,
 };
 use bollard::query_parameters::{
-    AttachContainerOptions, CreateContainerOptions, CreateImageOptions,
+    AttachContainerOptions, BuildImageOptions, CreateContainerOptions, CreateImageOptions,
     DownloadFromContainerOptions, InspectContainerOptions, ListContainersOptions,
-    RemoveContainerOptions, ResizeExecOptions, StopContainerOptions, UploadToContainerOptions,
+    ListVolumesOptions, LogsOptions, RemoveContainerOptions, RemoveVolumeOptions,
+    ResizeExecOptions, StopContainerOptions, UploadToContainerOptions, WaitContainerOptions,
 };
 use futures_util::{StreamExt, TryStreamExt};
 
@@ -196,6 +198,16 @@ pub fn container_body(spec: &SandboxSpec, proxy_ip: Option<IpAddr>) -> Result<Co
         }),
         ..Default::default()
     }));
+
+    for v in &spec.volumes {
+        mounts.push(DMount {
+            target: Some(v.target.clone()),
+            source: Some(v.name.clone()),
+            typ: Some(MountType::VOLUME),
+            read_only: Some(false),
+            ..Default::default()
+        });
+    }
 
     let (network_mode, dns) = match &spec.network {
         NetworkSpec::None => ("none".to_string(), None),
@@ -512,6 +524,145 @@ impl DockerDriver {
         }))
     }
 
+    /// Run a throwaway container to completion; returns (exit code, stdout, stderr).
+    async fn run_once(
+        &self,
+        prefix: &str,
+        body: ContainerCreateBody,
+    ) -> Result<(i64, String, String)> {
+        let name = format!(
+            "{prefix}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        self.docker
+            .create_container(
+                Some(CreateContainerOptions {
+                    name: Some(name.clone()),
+                    ..Default::default()
+                }),
+                body,
+            )
+            .await
+            .map_err(map_err)?;
+        let result = async {
+            self.docker
+                .start_container(&name, None)
+                .await
+                .map_err(map_err)?;
+            let code = match self
+                .docker
+                .wait_container(&name, None::<WaitContainerOptions>)
+                .try_collect::<Vec<_>>()
+                .await
+            {
+                Ok(v) => v.last().map(|r| r.status_code).unwrap_or(0),
+                Err(bollard::errors::Error::DockerContainerWaitError { code, .. }) => code,
+                Err(e) => return Err(map_err(e)),
+            };
+            let logs: Vec<_> = self
+                .docker
+                .logs(
+                    &name,
+                    Some(LogsOptions {
+                        stdout: true,
+                        stderr: true,
+                        ..Default::default()
+                    }),
+                )
+                .try_collect()
+                .await
+                .map_err(map_err)?;
+            let (mut out, mut err) = (String::new(), String::new());
+            for l in logs {
+                match l {
+                    bollard::container::LogOutput::StdOut { message } => {
+                        out.push_str(&String::from_utf8_lossy(&message))
+                    }
+                    bollard::container::LogOutput::StdErr { message } => {
+                        err.push_str(&String::from_utf8_lossy(&message))
+                    }
+                    _ => {}
+                }
+            }
+            Ok((code, out, err))
+        }
+        .await;
+        let _ = self.remove_container(&name).await;
+        result
+    }
+
+    /// Create volume `volume` for sandbox `session` if it does not exist, owned by
+    /// `user` (a one-shot `chown` as root in `image`, no network, only CAP_CHOWN).
+    async fn ensure_volume(
+        &self,
+        session: &str,
+        volume: &str,
+        image: &str,
+        user: &str,
+    ) -> Result<()> {
+        match self.docker.inspect_volume(volume).await {
+            Ok(_) => return Ok(()),
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(map_err(e)),
+        }
+        self.docker
+            .create_volume(VolumeCreateRequest {
+                name: Some(volume.to_string()),
+                labels: Some(HashMap::from([
+                    (LABEL_SESSION.to_string(), session.to_string()),
+                    (LABEL_ROLE.to_string(), "volume".to_string()),
+                ])),
+                ..Default::default()
+            })
+            .await
+            .map_err(map_err)?;
+        let body = ContainerCreateBody {
+            image: Some(image.to_string()),
+            user: Some("0:0".into()),
+            entrypoint: Some(vec!["chown".into()]),
+            cmd: Some(vec![user.to_string(), "/v".into()]),
+            network_disabled: Some(true),
+            labels: Some(HashMap::from([(
+                LABEL_ROLE.to_string(),
+                "volume-init".to_string(),
+            )])),
+            host_config: Some(HostConfig {
+                mounts: Some(vec![DMount {
+                    target: Some("/v".into()),
+                    source: Some(volume.to_string()),
+                    typ: Some(MountType::VOLUME),
+                    ..Default::default()
+                }]),
+                network_mode: Some("none".into()),
+                cap_drop: Some(vec!["ALL".into()]),
+                cap_add: Some(vec!["CHOWN".into()]),
+                security_opt: Some(vec!["no-new-privileges:true".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let r = self.run_once("agentd-volume-init", body).await;
+        match r {
+            Ok((0, _, _)) => Ok(()),
+            other => {
+                let _ = self
+                    .docker
+                    .remove_volume(volume, None::<RemoveVolumeOptions>)
+                    .await;
+                Err(match other {
+                    Ok((code, _, err)) => DriverError::Runtime(format!(
+                        "preparing volume {volume}: chown exited {code}: {}",
+                        err.trim()
+                    )),
+                    Err(e) => e,
+                })
+            }
+        }
+    }
+
     /// The relay from the helper image, as a tarball that puts it at
     /// [`RELAY_PATH`] (root-owned, 0755). Cached per image.
     async fn relay_tar(&self, image: &str) -> Result<bytes::Bytes> {
@@ -673,6 +824,15 @@ impl SandboxDriver for DockerDriver {
                 }
             },
         };
+        for v in &spec.volumes {
+            if let Err(e) = self
+                .ensure_volume(&spec.name, &v.name, &spec.image, &spec.user)
+                .await
+            {
+                let _ = self.destroy(&spec.name).await;
+                return Err(e);
+            }
+        }
         let body = container_body(spec, proxy_ip)?;
         let opts = CreateContainerOptions {
             name: Some(spec.name.clone()),
@@ -932,6 +1092,129 @@ impl SandboxDriver for DockerDriver {
         })
     }
 
+    async fn build_image(&self, req: &BuildRequest) -> Result<bool> {
+        if self
+            .docker
+            .inspect_image(
+                &req.tag,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
+            .await
+            .is_ok()
+        {
+            return Ok(false);
+        }
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_mode(0o644);
+        h.set_size(req.dockerfile.len() as u64);
+        b.append_data(&mut h, "Dockerfile", req.dockerfile.as_bytes())
+            .map_err(|e| DriverError::Runtime(format!("packing the build: {e}")))?;
+        let context = b
+            .into_inner()
+            .map_err(|e| DriverError::Runtime(format!("packing the build: {e}")))?;
+        let opts = BuildImageOptions {
+            t: Some(req.tag.clone()),
+            dockerfile: "Dockerfile".into(),
+            rm: true,
+            forcerm: true,
+            labels: Some(req.labels.clone().into_iter().collect()),
+            ..Default::default()
+        };
+        let mut stream =
+            self.docker
+                .build_image(opts, None, Some(bollard::body_full(context.into())));
+        let mut tail: Vec<String> = vec![];
+        while let Some(item) = stream.next().await {
+            // A failed step arrives as a stream error: keep the output before it,
+            // which says why (e.g. apt's own message).
+            let info = item.map_err(|e| {
+                DriverError::Runtime(format!("building {}: {e}\n{}", req.tag, tail.join("\n")))
+            })?;
+            if let Some(line) = info
+                .stream
+                .as_deref()
+                .map(str::trim_end)
+                .filter(|l| !l.is_empty())
+            {
+                tracing::debug!(image = %req.tag, "{line}");
+                tail.push(line.to_string());
+                if tail.len() > 20 {
+                    tail.remove(0);
+                }
+            }
+            if let Some(err) = info.error_detail.and_then(|d| d.message) {
+                return Err(DriverError::Runtime(format!(
+                    "building {}: {err}\n{}",
+                    req.tag,
+                    tail.join("\n")
+                )));
+            }
+        }
+        Ok(true)
+    }
+
+    async fn run_tool(&self, image: &str, cmd: Vec<String>) -> Result<String> {
+        let body = ContainerCreateBody {
+            image: Some(image.to_string()),
+            user: Some("65534:65534".into()),
+            entrypoint: Some(vec![]),
+            cmd: Some(cmd.clone()),
+            env: Some(vec!["HOME=/tmp".into()]),
+            labels: Some(HashMap::from([(
+                LABEL_ROLE.to_string(),
+                "tool".to_string(),
+            )])),
+            host_config: Some(HostConfig {
+                cap_drop: Some(vec!["ALL".into()]),
+                security_opt: Some(vec!["no-new-privileges:true".into()]),
+                readonly_rootfs: Some(true),
+                tmpfs: Some(HashMap::from([(
+                    "/tmp".to_string(),
+                    "size=256m".to_string(),
+                )])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (code, out, err) = self.run_once("agentd-tool", body).await?;
+        if code != 0 {
+            return Err(DriverError::Runtime(format!(
+                "{} exited {code}: {}",
+                cmd.join(" "),
+                err.trim()
+            )));
+        }
+        Ok(out)
+    }
+
+    async fn remove_volumes(&self, name: &str) -> Result<Vec<String>> {
+        let list = self
+            .docker
+            .list_volumes(Some(ListVolumesOptions {
+                filters: Some(HashMap::from([(
+                    "label".to_string(),
+                    vec![format!("{LABEL_SESSION}={name}")],
+                )])),
+            }))
+            .await
+            .map_err(map_err)?;
+        let mut removed = vec![];
+        for v in list.volumes.unwrap_or_default() {
+            match self
+                .docker
+                .remove_volume(&v.name, None::<RemoveVolumeOptions>)
+                .await
+            {
+                Ok(()) => removed.push(v.name),
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(map_err(e)),
+            }
+        }
+        Ok(removed)
+    }
+
     async fn connect_port(&self, name: &str, port: u16) -> Result<PortConn> {
         let req = ExecRequest {
             cmd: vec![RELAY_PATH.to_string(), port.to_string()],
@@ -1141,6 +1424,7 @@ mod tests {
                 target: "/workspace".into(),
                 readonly: false,
             }],
+            volumes: vec![],
             tmpfs: vec![Tmpfs {
                 target: "/home/agent".into(),
                 size_bytes: 1 << 30,

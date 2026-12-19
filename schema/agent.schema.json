@@ -51,6 +51,12 @@
           "items": { "type": "string" },
           "minItems": 1
         },
+        "version": {
+          "description": "Exact version of the agent CLI to install (its npm version, e.g. \"2.1.4\"). Omit to use the version last installed with `agentd agents update` (the latest at first use). Not for 'custom'.",
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$",
+          "examples": ["2.1.4"]
+        },
         "env": {
           "description": "Plain (non-secret) environment variables for the agent process.",
           "type": "object",

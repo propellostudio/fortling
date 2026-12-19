@@ -38,6 +38,9 @@ pub enum Call {
     UpdateResources(String, Resources),
     Exec(String, Vec<String>),
     ConnectPort(String, u16),
+    BuildImage(String),
+    RunTool(String, Vec<String>),
+    RemoveVolumes(String),
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +55,12 @@ struct State {
     sandboxes: BTreeMap<String, Sandbox>,
     /// Real addresses that stand in for sandbox ports (`connect_port`).
     port_targets: HashMap<(String, u16), std::net::SocketAddr>,
+    /// Images built with `build_image` (tag → request).
+    images: BTreeMap<String, BuildRequest>,
+    /// Volumes: name → owning session.
+    volumes: BTreeMap<String, String>,
+    /// `run_tool` replies by joined command; default `"1.0.0\n"`.
+    tool_output: HashMap<String, String>,
     calls: Vec<Call>,
     exec_requests: Vec<(String, ExecRequest)>,
     next_id: u64,
@@ -200,6 +209,35 @@ impl FakeDriver {
             .ok_or_else(|| DriverError::NotFound(name.into()))
     }
 
+    /// The spec a sandbox was created from.
+    pub fn sandbox_spec(&self, name: &str) -> Option<SandboxSpec> {
+        self.state
+            .lock()
+            .unwrap()
+            .sandboxes
+            .get(name)
+            .map(|s| s.spec.clone())
+    }
+
+    /// Images built so far (tag → request).
+    pub fn images(&self) -> BTreeMap<String, BuildRequest> {
+        self.state.lock().unwrap().images.clone()
+    }
+
+    /// Volumes that exist (name → session).
+    pub fn volumes(&self) -> BTreeMap<String, String> {
+        self.state.lock().unwrap().volumes.clone()
+    }
+
+    /// What `run_tool` prints for `cmd` (joined with spaces).
+    pub fn set_tool_output(&self, cmd: &str, out: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .tool_output
+            .insert(cmd.to_string(), out.to_string());
+    }
+
     fn record(&self, c: Call) {
         self.state.lock().unwrap().calls.push(c);
     }
@@ -237,6 +275,17 @@ impl SandboxDriver for FakeDriver {
         }
         self.record(Call::Create(spec.name.clone()));
         let mut st = self.state.lock().unwrap();
+        if spec.local_image && !st.images.contains_key(&spec.image) {
+            return Err(DriverError::Unavailable(format!(
+                "local image '{}' was never built",
+                spec.image
+            )));
+        }
+        for v in &spec.volumes {
+            st.volumes
+                .entry(v.name.clone())
+                .or_insert_with(|| spec.name.clone());
+        }
         if st.sandboxes.contains_key(&spec.name) {
             return Err(DriverError::Runtime(format!(
                 "sandbox '{}' already exists",
@@ -378,6 +427,41 @@ impl SandboxDriver for FakeDriver {
             output: stream::iter(chunks).boxed(),
             control,
         })
+    }
+
+    async fn build_image(&self, req: &BuildRequest) -> Result<bool> {
+        let mut st = self.state.lock().unwrap();
+        if st.images.contains_key(&req.tag) {
+            return Ok(false);
+        }
+        st.calls.push(Call::BuildImage(req.tag.clone()));
+        st.images.insert(req.tag.clone(), req.clone());
+        Ok(true)
+    }
+
+    async fn run_tool(&self, image: &str, cmd: Vec<String>) -> Result<String> {
+        let mut st = self.state.lock().unwrap();
+        st.calls.push(Call::RunTool(image.to_string(), cmd.clone()));
+        Ok(st
+            .tool_output
+            .get(&cmd.join(" "))
+            .cloned()
+            .unwrap_or_else(|| "1.0.0\n".into()))
+    }
+
+    async fn remove_volumes(&self, name: &str) -> Result<Vec<String>> {
+        let mut st = self.state.lock().unwrap();
+        st.calls.push(Call::RemoveVolumes(name.to_string()));
+        let gone: Vec<String> = st
+            .volumes
+            .iter()
+            .filter(|(_, s)| *s == name)
+            .map(|(v, _)| v.clone())
+            .collect();
+        for v in &gone {
+            st.volumes.remove(v);
+        }
+        Ok(gone)
     }
 
     async fn connect_port(&self, name: &str, port: u16) -> Result<PortConn> {
@@ -659,6 +743,7 @@ mod tests {
                 target: "/workspace".into(),
                 readonly: false,
             }],
+            volumes: vec![],
             tmpfs: vec![Tmpfs {
                 target: "/home/agent".into(),
                 size_bytes: 1 << 20,

@@ -11,6 +11,37 @@
   let approval = $state<{ changes: Change[]; digest: string } | null>(null);
   let error = $state<string | null>(null);
   let loading = $state(false);
+  // Agent CLI updates: newest on npm, and a version installed but not yet in use.
+  let latest = $state<string | null>(null);
+  let installed = $state<string | null>(null);
+  let updating = $state(false);
+
+  async function checkUpdates(s: SessionStatus) {
+    latest = null;
+    installed = null;
+    if (!s.agent_version || s.agent_pinned) return;
+    try {
+      const agents = await backend.agentsList(true);
+      const a = agents.find((x) => x.name === s.agent);
+      latest = a?.latest ?? null;
+      if (a?.current && a.current !== s.agent_version) installed = a.current;
+    } catch {
+      // Offline or npm unreachable: no update hint.
+    }
+  }
+
+  async function update() {
+    if (!session) return;
+    updating = true;
+    error = null;
+    try {
+      installed = await backend.agentUpdate(session.agent);
+    } catch (err) {
+      error = String(err);
+    } finally {
+      updating = false;
+    }
+  }
 
   // Leaf rows of the resolved view, in pointer order.
   let rows = $derived(
@@ -62,6 +93,7 @@
       }
       notes = [...r.actions.filter((a) => a !== "no changes"), ...r.warnings];
       session = r.session;
+      checkUpdates(r.session);
     } catch (err) {
       error = String(err);
     } finally {
@@ -80,7 +112,16 @@
     </form>
     {#if session}
       <p class="session">
-        <code>{session.id}</code> · {session.phase} · {session.image} · {session.isolation}
+        <code>{session.id}</code> · {session.phase} · {session.agent}{session.agent_version
+          ? ` ${session.agent_version}`
+          : ""}{session.agent_pinned ? " (pinned)" : ""} · {session.isolation}
+        {#if installed && installed !== session.agent_version}
+          <button class="link" onclick={() => start(null)} disabled={loading}>Restart agent to use {installed}</button>
+        {:else if latest && session.agent_version && latest !== session.agent_version}
+          <button class="link" onclick={update} disabled={updating}>
+            {updating ? `Installing ${latest}…` : `Update to ${latest}`}
+          </button>
+        {/if}
         {#each notes as n}<span class="note">{n}</span>{/each}
       </p>
     {/if}
@@ -170,6 +211,11 @@
     margin: 6px 0 0;
     font-size: 12px;
     color: var(--muted);
+  }
+  button.link {
+    margin-left: 8px;
+    font-size: 12px;
+    padding: 1px 6px;
   }
   .note {
     margin-left: 10px;

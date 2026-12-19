@@ -3,9 +3,10 @@
 //! - the agent runs in a PTY in /workspace: `stty size` follows resizes;
 //! - files it writes in /workspace appear on the host, owned by you;
 //! - detaching leaves it running, and reattaching replays its output;
-//! - Claude Code starts from the base/node-24 image.
+//! - Claude Code starts from base/node-24 plus its agent layer (both built by
+//!   the daemon on first use; needs network on the Docker host).
 //!
-//! Needs a Docker engine and the agentd images (scripts/build-images.sh);
+//! Needs a Docker engine and the helper image (scripts/build-images.sh);
 //! `AGENTD_REQUIRE_DOCKER=1` turns a skip into a failure.
 
 mod common;
@@ -116,7 +117,7 @@ fn images_ready() -> bool {
         eprintln!("SKIPPED M3 agent suite: no Docker engine ({e})");
         return false;
     }
-    let image = format!("agentd-node-24:{}", env!("CARGO_PKG_VERSION"));
+    let image = format!("agentd-proxy:{}", env!("CARGO_PKG_VERSION"));
     let ok = Command::new("docker")
         .args(["image", "inspect", &image])
         .output()
@@ -174,8 +175,9 @@ async fn shell_session(isolation: &str) {
 
     // A real PTY that follows resizes, in /workspace.
     type_in(&mut ws, "stty size; pwd\n").await;
-    read_until(&mut ws, "40 120", 20).await;
-    read_until(&mut ws, "/workspace", 10).await;
+    // Both lines can arrive in one chunk: read once, up to the later one.
+    let out = read_until(&mut ws, "/workspace", 20).await;
+    assert!(out.contains("40 120"), "{out}");
     send_json(
         &mut ws,
         &agent::ClientMsg::Resize(TermSize {

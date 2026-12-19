@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use agentd_driver::{
     Isolation, LABEL_SESSION, LABEL_SPEC_DIGEST, Mount, NetworkSpec, ProxySpec, Resources,
-    SandboxSpec, Tmpfs,
+    SandboxSpec, Tmpfs, VolumeMount,
 };
 use agentd_spec::ResolvedSpec;
 use agentd_spec::model::Isolation as SpecIsolation;
@@ -25,58 +25,30 @@ pub const LABEL_SPEC_PATH: &str = "dev.agentd.spec-path";
 const PIDS_LIMIT: u32 = 4096;
 const SCRATCH_BYTES: u64 = 1 << 30;
 
-/// A catalog image: agentd builds it locally (scripts/build-images.sh) and never
-/// pulls it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImageRef {
-    pub reference: String,
-    pub local: bool,
-}
+/// Per-repo package caches (one volume, kept across sessions of the repo).
+pub const CACHE: &str = "/var/cache/agentd";
 
-/// Catalog images built from `images/<name>/` and tagged with this version.
-pub const LOCAL_CATALOG: &[&str] = &["node-24"];
+/// Where package managers keep their caches, all inside [`CACHE`].
+const CACHE_ENV: [(&str, &str); 5] = [
+    ("npm_config_cache", "/var/cache/agentd/npm"),
+    ("PIP_CACHE_DIR", "/var/cache/agentd/pip"),
+    ("GOMODCACHE", "/var/cache/agentd/go/mod"),
+    ("GOCACHE", "/var/cache/agentd/go/build"),
+    ("YARN_CACHE_FOLDER", "/var/cache/agentd/yarn"),
+];
 
-/// Map `base/<name>` catalog names to images. Catalog images with the agent
-/// CLIs preinstalled are built locally; the others are the plain upstream
-/// language images until M5 adds them. Anything else is used as given.
-pub fn resolve_image(name: &str) -> (ImageRef, Option<String>) {
-    let version = env!("CARGO_PKG_VERSION");
-    if let Some(base) = name.strip_prefix("base/")
-        && LOCAL_CATALOG.contains(&base)
-    {
-        return (
-            ImageRef {
-                reference: format!("agentd-{base}:{version}"),
-                local: true,
-            },
-            None,
-        );
-    }
-    let upstream = match name {
-        "base/python-3.13" => "docker.io/library/python:3.13-slim-bookworm",
-        "base/go-1.25" => "docker.io/library/golang:1.25-bookworm",
-        other => {
-            let warning = other
-                .starts_with("base/")
-                .then(|| format!("'{other}' is not in the image catalog"));
-            return (
-                ImageRef {
-                    reference: other.to_string(),
-                    local: false,
-                },
-                warning,
-            );
-        }
-    };
-    (
-        ImageRef {
-            reference: upstream.to_string(),
-            local: false,
+/// The per-repo volumes of session `id`: agent home and package caches.
+pub fn volumes(id: &str) -> Vec<VolumeMount> {
+    vec![
+        VolumeMount {
+            name: format!("{id}-home"),
+            target: HOME.into(),
         },
-        Some(format!(
-            "{name} is the plain upstream image until the catalog adds it (M5): agent CLIs are not installed"
-        )),
-    )
+        VolumeMount {
+            name: format!("{id}-cache"),
+            target: CACHE.into(),
+        },
+    ]
 }
 
 /// Host identity to run as. Never root: if the daemon runs as root, use 1000.
@@ -137,6 +109,7 @@ pub fn build(
     spec: &ResolvedSpec,
     host: &HostContext,
     net: Option<&NetPlan>,
+    image: &crate::images::Resolved,
 ) -> Result<Desired> {
     let mut warnings = vec![];
     let spec_path = spec_path
@@ -256,11 +229,11 @@ pub fn build(
         }
     };
 
-    let (image, image_warning) = resolve_image(&spec.runtime.image);
-    warnings.extend(image_warning);
-
     let mut env: BTreeMap<String, String> = spec.agent.env.clone().into_iter().collect();
     env.insert("HOME".into(), HOME.into());
+    for (k, v) in CACHE_ENV {
+        env.insert(k.into(), v.into());
+    }
     env.insert("AGENTD_SESSION".into(), session.into());
     if let Some(plan) = net {
         // Placeholders only: the real values never enter the sandbox.
@@ -288,7 +261,7 @@ pub fn build(
     let mut sandbox = SandboxSpec {
         helper_image: wants_previews(spec).then(|| host.helper_image.clone()),
         name: session.into(),
-        image: image.reference,
+        image: image.image.clone(),
         local_image: image.local,
         isolation,
         resources: Resources {
@@ -297,16 +270,11 @@ pub fn build(
             pids: PIDS_LIMIT,
         },
         mounts,
-        tmpfs: vec![
-            Tmpfs {
-                target: HOME.into(),
-                size_bytes: SCRATCH_BYTES,
-            },
-            Tmpfs {
-                target: "/tmp".into(),
-                size_bytes: SCRATCH_BYTES,
-            },
-        ],
+        volumes: volumes(session),
+        tmpfs: vec![Tmpfs {
+            target: "/tmp".into(),
+            size_bytes: SCRATCH_BYTES,
+        }],
         network,
         env,
         user: host.user.clone(),
@@ -451,26 +419,6 @@ fn check_allowed(path: &Path, host: &HostContext) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn catalog_images_are_local_and_never_pulled() {
-        let (img, warning) = resolve_image("base/node-24");
-        assert_eq!(
-            img,
-            ImageRef {
-                reference: format!("agentd-node-24:{}", env!("CARGO_PKG_VERSION")),
-                local: true,
-            }
-        );
-        assert!(warning.is_none());
-        let (img, warning) = resolve_image("base/python-3.13");
-        assert!(!img.local && img.reference.starts_with("docker.io/library/python:"));
-        assert!(warning.unwrap().contains("agent CLIs are not installed"));
-        let (img, warning) = resolve_image("ghcr.io/me/img:1");
-        assert_eq!(img.reference, "ghcr.io/me/img:1");
-        assert!(!img.local && warning.is_none());
-        let (_, warning) = resolve_image("base/nope");
-        assert!(warning.unwrap().contains("not in the image catalog"));
-    }
     use std::fs;
 
     struct Repo {
@@ -511,7 +459,19 @@ mod tests {
     fn build_net(r: &Repo, h: &HostContext, net: Option<&NetPlan>) -> Result<Desired> {
         let text = fs::read_to_string(r.root.join("agent.yaml")).unwrap();
         let (_, spec, _) = agentd_spec::resolve(&text, None).unwrap();
-        build("agentd-app-1234", &r.root.join("agent.yaml"), &spec, h, net)
+        build(
+            "agentd-app-1234",
+            &r.root.join("agent.yaml"),
+            &spec,
+            h,
+            net,
+            &crate::images::Resolved {
+                image: "agentd-test-image:1".into(),
+                local: true,
+                key: crate::images::key(&spec),
+                agent_version: None,
+            },
+        )
     }
 
     fn targets(d: &Desired) -> Vec<(String, bool)> {

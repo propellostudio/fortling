@@ -132,6 +132,33 @@ async fn preview_open_external(
     preview::open_external(&url)
 }
 
+/// Agent CLIs and versions; `latest` asks npm (through the daemon).
+#[tauri::command]
+async fn agents_list(latest: bool) -> Result<Vec<agentd_api::AgentInfo>, String> {
+    let path = if latest {
+        "/v1/agents?latest=1"
+    } else {
+        "/v1/agents"
+    };
+    client()?
+        .expect::<(), _>(agentd_client::Method::GET, path, None)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Install the latest version of an agent CLI (minutes on first build).
+#[tauri::command]
+async fn agent_update(name: String) -> Result<agentd_api::AgentUpdated, String> {
+    client()?
+        .expect(
+            agentd_client::Method::POST,
+            &format!("/v1/agents/{name}/update"),
+            Some(&agentd_api::AgentUpdate { version: None }),
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// Frontend diagnostics (src/boot.ts) to the app's stderr.
 #[tauri::command]
 fn ui_log(message: String) {
@@ -382,6 +409,8 @@ pub fn run() {
         .manage(PreviewPort::default())
         .invoke_handler(tauri::generate_handler![
             ui_log,
+            agents_list,
+            agent_update,
             resolve_spec,
             open_repo,
             terminal_attach,

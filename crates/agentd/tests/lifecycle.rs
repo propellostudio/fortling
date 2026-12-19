@@ -60,6 +60,9 @@ fn acceptance(driver: &str) {
         "host mounts outside /workspace:\n{}",
         bad.join("\n")
     );
+    if driver != "fake" {
+        assert_session_volumes(&d.status(&repo).id);
+    }
 
     // The repo is really there (fake: the mount exists in its spec).
     if driver != "fake" {
@@ -266,5 +269,6 @@ fn gvisor_tier_docker() {
     let mountinfo = d.ok(&["exec", "--", "cat", "/proc/self/mountinfo"], &repo);
     let bad = host_mounts_outside_workspace(&mountinfo);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert_session_volumes(&d.status(&repo).id);
     d.ok(&["down"], &repo);
 }

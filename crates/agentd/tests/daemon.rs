@@ -85,16 +85,25 @@ impl Env {
         let c = self.fake.calls();
         self.fake.clear_calls();
         c.into_iter()
-            .filter(|c| !matches!(c, Call::Exec(..)))
+            .filter(|c| !matches!(c, Call::Exec(..) | Call::BuildImage(..) | Call::RunTool(..)))
             .collect()
     }
+}
+
+/// `up` actions about the sandbox itself (not image builds; see images.rs tests).
+fn sandbox_actions(actions: &[String]) -> Vec<&str> {
+    actions
+        .iter()
+        .map(String::as_str)
+        .filter(|a| !a.starts_with("built image ") && !a.starts_with("installed "))
+        .collect()
 }
 
 #[tokio::test]
 async fn up_creates_then_is_idempotent() {
     let e = env(SPEC);
     let r = e.up_ok().await;
-    assert_eq!(r.actions, ["created sandbox"]);
+    assert_eq!(sandbox_actions(&r.actions), ["created sandbox"]);
     assert_eq!(r.session.phase, Phase::Running);
     assert_eq!(e.calls(), [Call::Create(e.id()), Call::Start(e.id())]);
     let r = e.up_ok().await;
@@ -148,7 +157,7 @@ async fn widening_needs_matching_approval() {
     e.edit(&wide);
     let r = e.up(Some(n.digest)).await.ok().unwrap();
     assert_eq!(
-        r.actions,
+        sandbox_actions(&r.actions),
         ["created sandbox", "egress proxy: allows registry.npmjs.org"]
     );
     // Approved once; the same spec does not ask again.
@@ -301,7 +310,7 @@ async fn watcher_defers_neutral_restarts_and_rejects_invalid() {
     );
     // `up` applies it.
     assert_eq!(
-        e.up_ok().await.actions[0],
+        sandbox_actions(&e.up_ok().await.actions)[0],
         "recreated sandbox (image, isolation, mounts or environment changed)"
     );
 
