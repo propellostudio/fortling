@@ -142,6 +142,23 @@ layer for the bases in use and records the version as the default. Sessions
 switch at their next `up`. The session status carries `agent_version`, so the
 app can offer "Update to X" and "Restart agent to use X" (D46–D48).
 
+## Agent sign-in (built, M5.5)
+
+```
+ <state>/settings.json  { "auth": { "claude-code": "subscription" } }     (per user)
+        │                                   keychain://agentd/claude-oauth-token
+        ▼                                                ▲ stored by the daemon
+ resolve_for(file, profile, settings)                    │ PUT /v1/auth/{agent}
+   preset → file → profile → user layer:                 │ (app Connect / agentd auth connect)
+     network.egress.allow+  [api.anthropic.com, platform.claude.com]
+     secrets.CLAUDE_CODE_OAUTH_TOKEN { hosts: [api.anthropic.com] }  (unless the repo has its own)
+        │
+ approval: diff(last approved, repo-only spec)   runtime: the full spec
+```
+
+The proxy swaps the placeholder for the real value only on requests to
+`api.anthropic.com`, as for any secret (D49, D50).
+
 ## The spec pipeline (built)
 
 ```

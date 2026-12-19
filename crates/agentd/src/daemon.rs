@@ -23,8 +23,9 @@ use agentd_driver::{
     SandboxState,
 };
 use agentd_policy::{Change, Direction};
-use agentd_secrets::SecretStore;
+use agentd_secrets::{SecretRef, SecretStore, SecretValue};
 use agentd_spec::ResolvedSpec;
+use agentd_spec::auth::{self, UserSettings};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -74,6 +75,17 @@ struct Record {
     /// records written before M5.
     #[serde(default)]
     image: Option<images::Resolved>,
+    /// What the repo alone granted when last approved or applied (without the
+    /// user's sign-in layer); approval compares against this. Absent in records
+    /// written before M5.5, where `applied` is the same thing.
+    #[serde(default)]
+    approved: Option<ResolvedSpec>,
+}
+
+impl Record {
+    fn approved(&self) -> &ResolvedSpec {
+        self.approved.as_ref().unwrap_or(&self.applied)
+    }
 }
 
 /// What a proxied sandbox needs: how to build it, and what to tell its proxy.
@@ -373,8 +385,14 @@ impl Daemon {
         let text = std::fs::read_to_string(&spec_path)
             .with_context(|| format!("reading {}", spec_path.display()))
             .map_err(UpError::Invalid)?;
-        let (_, spec, spec_warnings) = agentd_spec::resolve(&text, req.profile.as_deref())
+        // Approval is about what the repo grants; the user's own sign-in is
+        // layered on afterwards and needs no approval (M5.5).
+        let (_, repo_spec, _) = agentd_spec::resolve(&text, req.profile.as_deref())
             .map_err(|e| UpError::Invalid(anyhow!(e)))?;
+        let settings = self.user_settings().map_err(UpError::Invalid)?;
+        let (_, spec, spec_warnings) =
+            agentd_spec::resolve_for(&text, req.profile.as_deref(), Some(&settings))
+                .map_err(|e| UpError::Invalid(anyhow!(e)))?;
         let id = agentd_api::session_id(&spec_path);
 
         let existing = self
@@ -383,12 +401,12 @@ impl Daemon {
             .await
             .get(&id)
             .map(|s| s.record.clone());
-        let applied = existing
+        let approved = existing
             .as_ref()
-            .map(|r| r.applied.clone())
+            .map(|r| r.approved().clone())
             .unwrap_or_else(agentd_policy::baseline);
-        let changes = agentd_policy::diff(&applied, &spec);
-        let digest = spec_digest(&spec, req.profile.as_deref());
+        let changes = agentd_policy::diff(&approved, &repo_spec);
+        let digest = spec_digest(&repo_spec, req.profile.as_deref());
         if agentd_policy::needs_approval(&changes)
             && req.approve.as_deref() != Some(digest.as_str())
         {
@@ -460,6 +478,7 @@ impl Daemon {
             expired: false,
             placeholders: prepared.map(|p| p.plan.placeholders).unwrap_or_default(),
             image: Some(image),
+            approved: Some(repo_spec),
         };
         self.save(&record)?;
         let mut warnings = spec_warnings;
@@ -539,6 +558,97 @@ impl Daemon {
         sessions.remove(id);
         self.forget(id);
         Ok(Some(removed))
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.cfg.state_dir.join("settings.json")
+    }
+
+    /// The user's settings (`<state>/settings.json`); defaults if absent.
+    pub fn user_settings(&self) -> Result<UserSettings> {
+        match std::fs::read(self.settings_path()) {
+            Ok(b) => serde_json::from_slice(&b)
+                .with_context(|| format!("{}", self.settings_path().display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(UserSettings::default()),
+            Err(e) => Err(e).with_context(|| format!("{}", self.settings_path().display())),
+        }
+    }
+
+    fn save_settings(&self, s: &UserSettings) -> Result<()> {
+        let path = self.settings_path();
+        let tmp = path.with_extension("json.tmp");
+        std::fs::create_dir_all(&self.cfg.state_dir)?;
+        std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    /// Every built-in agent's sign-in: the choice, and which values are stored.
+    pub async fn auth(&self) -> Result<Vec<agentd_api::AgentAuthStatus>> {
+        let settings = self.user_settings()?;
+        let store = self.cfg.secrets.clone();
+        tokio::task::spawn_blocking(move || {
+            auth::AGENTS
+                .iter()
+                .map(|a| auth_status(store.as_ref(), &settings, a))
+                .collect()
+        })
+        .await
+        .map_err(Into::into)
+    }
+
+    /// Choose (or clear) an agent's credential, storing a new value first if
+    /// given. Sessions pick it up at their next `up`.
+    pub async fn set_auth(
+        &self,
+        agent: &str,
+        update: agentd_api::AuthUpdate,
+    ) -> Result<agentd_api::AgentAuthStatus> {
+        let a = auth::for_agent(agent).ok_or_else(|| {
+            anyhow!(
+                "'{agent}' has no built-in sign-in (known: {})",
+                auth::AGENTS
+                    .iter()
+                    .map(|a| a.agent)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+        let cred = match &update.credential {
+            Some(id) => Some(a.credential(id).ok_or_else(|| {
+                anyhow!(
+                    "{agent} has no credential '{id}' (known: {})",
+                    a.credentials
+                        .iter()
+                        .map(|c| c.id)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?),
+            None => None,
+        };
+        let store = self.cfg.secrets.clone();
+        if let Some(value) = update.value {
+            let cred = cred.ok_or_else(|| anyhow!("a value needs a credential"))?;
+            let value = value.trim().to_string();
+            if value.is_empty() || value.len() > 8192 || value.chars().any(char::is_whitespace) {
+                bail!(
+                    "that does not look like a token or key (empty, too long, or contains spaces)"
+                );
+            }
+            let r: SecretRef = cred.keychain.parse()?;
+            tokio::task::spawn_blocking(move || store.set(&r, &SecretValue::new(value))).await??;
+        }
+        let mut settings = self.user_settings()?;
+        match cred {
+            Some(c) => settings.auth.insert(agent.into(), c.id.into()),
+            None => settings.auth.remove(agent),
+        };
+        self.save_settings(&settings)?;
+        let store = self.cfg.secrets.clone();
+        tokio::task::spawn_blocking(move || auth_status(store.as_ref(), &settings, a))
+            .await
+            .map_err(Into::into)
     }
 
     /// The driver for agentd's own tool runs and builds outside a session.
@@ -967,8 +1077,14 @@ impl Daemon {
                 return Ok(());
             }
         };
-        let spec = match agentd_spec::resolve(&text, r.profile.as_deref()) {
-            Ok((_, spec, _)) => spec,
+        let resolved = self.user_settings().and_then(|settings| {
+            let (_, repo, _) = agentd_spec::resolve(&text, r.profile.as_deref())?;
+            let (_, full, _) =
+                agentd_spec::resolve_for(&text, r.profile.as_deref(), Some(&settings))?;
+            Ok((repo, full))
+        });
+        let (repo_spec, spec) = match resolved {
+            Ok(v) => v,
             Err(e) => {
                 s.pending = Some(Pending {
                     reason: PendingReason::Invalid,
@@ -979,7 +1095,7 @@ impl Daemon {
             }
         };
         s.last_error = None;
-        let changes = agentd_policy::diff(&r.applied, &spec);
+        let changes = agentd_policy::diff(r.approved(), &repo_spec);
         if changes.is_empty() {
             s.pending = None;
             return Ok(());
@@ -1047,12 +1163,40 @@ impl Daemon {
         }
         tracing::info!(session = %id, ?actions, "applied agent.yaml edit");
         s.record.applied = spec;
+        s.record.approved = Some(repo_spec);
         s.record.placeholders = prepared.map(|p| p.plan.placeholders).unwrap_or_default();
         s.record.expired = false;
         self.save(&s.record)?;
         s.pending = None;
         s.warnings = desired.warnings;
         Ok(())
+    }
+}
+
+fn auth_status(
+    store: &dyn SecretStore,
+    settings: &UserSettings,
+    a: &auth::AgentAuth,
+) -> agentd_api::AgentAuthStatus {
+    agentd_api::AgentAuthStatus {
+        agent: a.agent.into(),
+        label: a.label.into(),
+        credentials: a
+            .credentials
+            .iter()
+            .map(|c| agentd_api::AuthCredential {
+                id: c.id.into(),
+                label: c.label.into(),
+                env: c.env.into(),
+                how: c.how.into(),
+                stored: c
+                    .keychain
+                    .parse::<SecretRef>()
+                    .is_ok_and(|r| store.get(&r).is_ok()),
+            })
+            .collect(),
+        selected: settings.credential(a.agent).map(|c| c.id.to_string()),
+        hosts: a.secret_hosts.iter().map(|h| h.to_string()).collect(),
     }
 }
 

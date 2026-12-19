@@ -3,12 +3,15 @@
 //! This crate is shared by the daemon, the CLI and the desktop backend. It owns:
 //! - parsing and JSON Schema validation ([`load`]),
 //! - the built-in presets ([`presets`]),
-//! - the layered merge (preset → file → profile) with per-field provenance ([`merge`]),
+//! - the layered merge (preset → file → profile → user sign-in) with per-field
+//!   provenance ([`merge`]),
+//! - each built-in agent's credential and the per-user choice of it ([`auth`]),
 //! - the typed, fully-resolved model ([`model`]),
 //! - repo inspection and the starter file written by `agentd init` ([`init`]).
 //!
 //! It has no I/O beyond reading the repo for `init`, and no runtime dependencies.
 
+pub mod auth;
 pub mod error;
 pub use agentd_hostmatch as host;
 pub mod init;
@@ -36,8 +39,18 @@ pub fn resolve(
     text: &str,
     profile: Option<&str>,
 ) -> Result<(Resolved, ResolvedSpec, Vec<String>), Error> {
+    resolve_for(text, profile, None)
+}
+
+/// As [`resolve`], with the user's agent sign-in layered on top (M5.5). Pass
+/// `None` for what the repo alone grants (approval compares that).
+pub fn resolve_for(
+    text: &str,
+    profile: Option<&str>,
+    user: Option<&auth::UserSettings>,
+) -> Result<(Resolved, ResolvedSpec, Vec<String>), Error> {
     let file = parse_and_validate(text)?;
-    let resolved = merge::resolve(&file, profile)?;
+    let resolved = merge::resolve_for(&file, profile, user)?;
     let (spec, warnings) = ResolvedSpec::from_resolved(&resolved)?;
     Ok((resolved, spec, warnings))
 }

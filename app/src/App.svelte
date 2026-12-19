@@ -1,5 +1,12 @@
 <script lang="ts">
-  import { backend, layerLabel, type Change, type ResolvedView, type SessionStatus } from "./lib/backend";
+  import {
+    backend,
+    layerLabel,
+    type AgentAuthStatus,
+    type Change,
+    type ResolvedView,
+    type SessionStatus,
+  } from "./lib/backend";
   import Preview from "./lib/Preview.svelte";
   import Terminal from "./lib/Terminal.svelte";
 
@@ -15,6 +22,46 @@
   let latest = $state<string | null>(null);
   let installed = $state<string | null>(null);
   let updating = $state(false);
+  // Agent sign-in (per user, kept by the daemon in the keychain).
+  let auth = $state<AgentAuthStatus | null>(null);
+  let connecting = $state(false);
+  let credential = $state("");
+  let secret = $state("");
+
+  /** The repo's agent sign-in, and whether Start must wait for Connect. */
+  async function checkAuth(): Promise<boolean> {
+    const agent = view ? valueAt("/agent/name") : null;
+    auth = agent ? ((await backend.authList().catch(() => [])).find((a) => a.agent === agent) ?? null) : null;
+    if (!auth || !view) return true;
+    // A repo that defines the secret itself manages it (agentd secrets set).
+    const repoManaged = auth.credentials.some((c) => {
+      const o = view!.origins[`/secrets/${c.env}/from`];
+      return o && o.layer.kind !== "user";
+    });
+    const chosen = auth.credentials.find((c) => c.id === auth!.selected);
+    if (repoManaged || chosen?.stored) return true;
+    credential = chosen?.id ?? auth.credentials[0].id;
+    connecting = true;
+    return false;
+  }
+
+  async function connect(e: SubmitEvent) {
+    e.preventDefault();
+    if (!auth) return;
+    loading = true;
+    error = null;
+    try {
+      auth = await backend.authConnect(auth.agent, credential, secret || null);
+      secret = "";
+      connecting = false;
+    } catch (err) {
+      error = String(err);
+      return;
+    } finally {
+      loading = false;
+    }
+    await start(null);
+  }
 
   async function checkUpdates(s: SessionStatus) {
     latest = null;
@@ -86,6 +133,7 @@
     const p = profile || null;
     try {
       view = await backend.resolveSpec(repo, p).catch(() => null);
+      if (!(await checkAuth())) return;
       const r = await backend.openRepo(repo, p, approve);
       if (r.kind === "needsApproval") {
         approval = { changes: r.changes, digest: r.digest };
@@ -122,6 +170,14 @@
             {updating ? `Installing ${latest}…` : `Update to ${latest}`}
           </button>
         {/if}
+        {#if auth}
+          · {auth.selected
+            ? `signed in: ${auth.credentials.find((c) => c.id === auth!.selected)?.label}`
+            : "not signed in"}
+          <button class="link" onclick={() => ((credential = auth!.selected ?? auth!.credentials[0].id), (connecting = true))}
+            >Change</button
+          >
+        {/if}
         {#each notes as n}<span class="note">{n}</span>{/each}
       </p>
     {/if}
@@ -129,7 +185,36 @@
 
   <main>
     <section class="terminal" aria-label="Agent terminal">
-      {#if approval}
+      {#if connecting && auth}
+        {@const chosen = auth.credentials.find((c) => c.id === credential)}
+        <form class="approval" onsubmit={connect} aria-label="Connect {auth.label}">
+          <h2>Connect {auth.label}</h2>
+          <p>
+            Your credential is kept in this computer's keychain and used for every repo that runs {auth.label}. The
+            sandbox only sees a placeholder; the real value is sent only to {auth.hosts.join(", ")}.
+          </p>
+          {#each auth.credentials as c}
+            <label class="choice">
+              <input type="radio" name="credential" value={c.id} bind:group={credential} />
+              {c.label}{c.stored ? " (stored)" : ""}
+            </label>
+          {/each}
+          {#if chosen}
+            <p class="how">{chosen.how}</p>
+            <input
+              type="password"
+              autocomplete="off"
+              placeholder={chosen.stored ? "Leave empty to keep the stored value" : `Paste ${chosen.label}`}
+              bind:value={secret}
+              required={!chosen.stored}
+            />
+          {/if}
+          <div class="actions">
+            <button type="submit" disabled={loading}>{session ? "Save and restart agent" : "Connect and start"}</button>
+            <button type="button" onclick={() => ((connecting = false), (secret = ""))} disabled={loading}>Cancel</button>
+          </div>
+        </form>
+      {:else if approval}
         <div class="approval" role="dialog" aria-label="Approve access">
           <h2>This agent.yaml asks for more access</h2>
           <p>Review what the sandbox would be allowed to do before starting it.</p>
@@ -235,6 +320,18 @@
   }
   .approval li {
     padding: 4px 0;
+  }
+  .choice {
+    display: block;
+    padding: 2px 0;
+  }
+  .how {
+    font-size: 12px;
+    opacity: 0.8;
+  }
+  .approval input[type="password"] {
+    width: 100%;
+    margin-bottom: 8px;
   }
   .badge {
     display: inline-block;

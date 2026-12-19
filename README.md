@@ -27,11 +27,12 @@ agentd resolve [--profile ci] [--format json]  # final values, and which layer s
 agentd schema                                  # prints schema/agent.schema.json
 
 scripts/build-images.sh                        # once: builds the helper image (proxy + preview relay)
-claude setup-token                             # on the host, with a Claude subscription
-agentd secrets set keychain://agentd/claude-oauth-token  # paste that token (no echo)
-agentd secrets check                           # do all of agent.yaml's secrets resolve?
 
 agentd daemon &                                # needs Docker (DOCKER_HOST or default socket)
+claude setup-token                             # on the host, with a Claude subscription
+agentd auth connect claude-code                # paste that token (no echo); once per user, not per repo
+agentd auth                                    # which agents are signed in, and with what
+agentd secrets check                           # do all of agent.yaml's secrets resolve?
 agentd up                                      # create/update the sandbox; asks before widening
                                                # (first run builds base/<image> + the agent CLI: 1–3 min)
 agentd attach                                  # the agent's terminal (Ctrl-] detaches; it keeps running)

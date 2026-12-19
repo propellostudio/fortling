@@ -8,6 +8,7 @@ export type Layer =
   | { kind: "preset"; name: string }
   | { kind: "file" }
   | { kind: "profile"; name: string }
+  | { kind: "user" }
   | { kind: "builtin" };
 
 export interface FieldOrigin {
@@ -68,6 +69,23 @@ export interface AgentInfo {
   latest: string | null;
 }
 
+export interface AuthCredential {
+  id: string;
+  label: string;
+  env: string;
+  how: string;
+  stored: boolean;
+}
+
+/** An agent's sign-in (daemon API shape). */
+export interface AgentAuthStatus {
+  agent: string;
+  label: string;
+  credentials: AuthCredential[];
+  selected: string | null;
+  hosts: string[];
+}
+
 /** A dev server in the sandbox (daemon API shape). */
 export interface Preview {
   port: number;
@@ -105,6 +123,10 @@ export interface Backend {
   agentsList(latest: boolean): Promise<AgentInfo[]>;
   /** Install the latest version of an agent CLI; returns the version. */
   agentUpdate(name: string): Promise<string | null>;
+  /** Each built-in agent's sign-in. */
+  authList(): Promise<AgentAuthStatus[]>;
+  /** Store `value` (if given) in the keychain and use `credential` for `agent`. */
+  authConnect(agent: string, credential: string, value: string | null): Promise<AgentAuthStatus>;
   previewList(session: string): Promise<PreviewList>;
   previewSetRewrite(session: string, port: number, rewriteHost: boolean): Promise<Preview>;
   /** Show a preview URL in the isolated preview webview, placed at `bounds`. */
@@ -134,6 +156,9 @@ const tauriBackend: Backend = {
   agentsList: (latest) => invoke<AgentInfo[]>("agents_list", { latest }),
   agentUpdate: async (name) =>
     (await invoke<{ agent: AgentInfo }>("agent_update", { name })).agent.current,
+  authList: () => invoke<AgentAuthStatus[]>("auth_list"),
+  authConnect: (agent, credential, value) =>
+    invoke<AgentAuthStatus>("auth_connect", { agent, credential, value }),
   previewList: (session) => invoke<PreviewList>("preview_list", { session }),
   previewSetRewrite: (session, port, rewriteHost) =>
     invoke<Preview>("preview_set_rewrite", { session, port, rewriteHost }),
@@ -156,6 +181,8 @@ const unavailable: Backend = {
   terminalDetach: noBackend,
   agentsList: noBackend,
   agentUpdate: noBackend,
+  authList: noBackend,
+  authConnect: noBackend,
   previewList: noBackend,
   previewSetRewrite: noBackend,
   previewShow: noBackend,

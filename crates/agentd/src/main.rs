@@ -92,6 +92,14 @@ enum Command {
         #[arg(long)]
         purge: bool,
     },
+    /// Sign agents in: your credential per agent, kept in the keychain and
+    /// added to every repo that uses that agent (not written to agent.yaml).
+    Auth {
+        #[command(subcommand)]
+        command: Option<AuthCommand>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Agent CLIs: installed versions, and installing new ones.
     Agents {
         #[command(subcommand)]
@@ -145,6 +153,22 @@ enum Command {
         #[command(subcommand)]
         command: SecretsCommand,
     },
+}
+
+#[derive(Subcommand)]
+enum AuthCommand {
+    /// Store a credential (read without echo) and use it for this agent.
+    Connect {
+        /// claude-code, codex, gemini-cli or opencode.
+        agent: String,
+        /// e.g. subscription or api-key (default: the agent's first).
+        #[arg(long)]
+        credential: Option<String>,
+    },
+    /// Switch to a credential that is already stored.
+    Use { agent: String, credential: String },
+    /// Stop adding a credential for this agent (the keychain item stays).
+    Disconnect { agent: String },
 }
 
 #[derive(Subcommand)]
@@ -241,6 +265,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .block_on(lifecycle::down(&path, purge))
                 .map(|_| ExitCode::SUCCESS)
         }
+        Command::Auth { command, json } => {
+            let rt = rt()?;
+            match command {
+                None => rt.block_on(lifecycle::auth_status(json)),
+                Some(AuthCommand::Connect { agent, credential }) => {
+                    let value = read_secret_value(&format!("Credential for {agent}: "))?;
+                    rt.block_on(lifecycle::auth_set(&agent, credential, Some(value)))
+                }
+                Some(AuthCommand::Use { agent, credential }) => {
+                    rt.block_on(lifecycle::auth_set(&agent, Some(credential), None))
+                }
+                Some(AuthCommand::Disconnect { agent }) => {
+                    rt.block_on(lifecycle::auth_disconnect(&agent))
+                }
+            }
+            .map(|_| ExitCode::SUCCESS)
+        }
         Command::Agents {
             command,
             latest,
@@ -300,9 +341,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 }
 
+/// A secret from the terminal without echo, or from stdin.
+fn read_secret_value(prompt: &str) -> Result<String> {
+    use std::io::{IsTerminal, Read};
+    Ok(if std::io::stdin().is_terminal() {
+        rpassword::prompt_password(prompt)?
+    } else {
+        let mut v = String::new();
+        std::io::stdin().read_to_string(&mut v)?;
+        v.strip_suffix('\n')
+            .map(|v| v.strip_suffix('\r').unwrap_or(v))
+            .unwrap_or(&v)
+            .to_string()
+    })
+}
+
 fn secrets(command: SecretsCommand) -> Result<ExitCode> {
     use agentd_secrets::{SecretRef, SecretStore, SecretValue, SystemStore};
-    use std::io::{IsTerminal, Read};
     match command {
         SecretsCommand::Set { reference } => {
             let r: SecretRef = reference.parse()?;
@@ -311,16 +366,7 @@ fn secrets(command: SecretsCommand) -> Result<ExitCode> {
                     "{r} is read from the daemon's environment; export it before `agentd daemon`"
                 );
             }
-            let value = if std::io::stdin().is_terminal() {
-                rpassword::prompt_password(format!("Value for {r}: "))?
-            } else {
-                let mut v = String::new();
-                std::io::stdin().read_to_string(&mut v)?;
-                v.strip_suffix('\n')
-                    .map(|v| v.strip_suffix('\r').unwrap_or(v))
-                    .unwrap_or(&v)
-                    .to_string()
-            };
+            let value = read_secret_value(&format!("Value for {r}: "))?;
             if value.is_empty() {
                 bail!("empty value: nothing stored");
             }
@@ -330,8 +376,9 @@ fn secrets(command: SecretsCommand) -> Result<ExitCode> {
         }
         SecretsCommand::Check { target } => {
             let (path, text) = read_target(&target)?;
-            let (_, spec, _) = agentd_spec::resolve(&text, target.profile.as_deref())
-                .with_context(|| format!("{}", path.display()))?;
+            let (_, spec, _) =
+                agentd_spec::resolve_for(&text, target.profile.as_deref(), Some(&local_settings()))
+                    .with_context(|| format!("{}", path.display()))?;
             if spec.secrets.is_empty() {
                 println!("{}: no secrets", path.display());
                 return Ok(ExitCode::SUCCESS);
@@ -374,8 +421,9 @@ fn run_spec(command: Command) -> Result<()> {
         } => cmd_init(&dir, &agent, force, print),
         Command::Validate { target } => {
             let (path, text) = read_target(&target)?;
-            let (_, _, warnings) = agentd_spec::resolve(&text, target.profile.as_deref())
-                .with_context(|| format!("{}", path.display()))?;
+            let (_, _, warnings) =
+                agentd_spec::resolve_for(&text, target.profile.as_deref(), Some(&local_settings()))
+                    .with_context(|| format!("{}", path.display()))?;
             print_warnings(&warnings);
             let profile = target
                 .profile
@@ -386,8 +434,9 @@ fn run_spec(command: Command) -> Result<()> {
         }
         Command::Resolve { target, format } => {
             let (path, text) = read_target(&target)?;
-            let (resolved, _, warnings) = agentd_spec::resolve(&text, target.profile.as_deref())
-                .with_context(|| format!("{}", path.display()))?;
+            let (resolved, _, warnings) =
+                agentd_spec::resolve_for(&text, target.profile.as_deref(), Some(&local_settings()))
+                    .with_context(|| format!("{}", path.display()))?;
             match format {
                 Format::Json => println!("{}", serde_json::to_string_pretty(&resolved)?),
                 Format::Table => print_table(&resolved),
@@ -401,6 +450,23 @@ fn run_spec(command: Command) -> Result<()> {
         }
         _ => unreachable!("lifecycle commands are handled in run()"),
     }
+}
+
+/// The user's settings as the daemon would read them (agent sign-in), so
+/// `resolve`, `validate` and `secrets check` show what `up` would apply.
+fn local_settings() -> agentd_spec::auth::UserSettings {
+    let read = || -> Result<agentd_spec::auth::UserSettings> {
+        let path = agentd::paths::state_dir()?.join("settings.json");
+        match fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).with_context(|| format!("{}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(e) => Err(e).with_context(|| format!("{}", path.display())),
+        }
+    };
+    read().unwrap_or_else(|e| {
+        eprintln!("warning: ignoring your agentd settings: {e:#}");
+        Default::default()
+    })
 }
 
 /// Canonical path of the agent.yaml a lifecycle command acts on.
@@ -454,10 +520,13 @@ fn cmd_init(dir: &Path, agent: &str, force: bool, print: bool) -> Result<()> {
         found.extend(detection.frameworks.iter().cloned());
         println!("  detected: {}", found.join(", "));
     }
-    println!(
-        "  agent: {} (secret {} from {})",
-        profile.name, profile.secret_env, profile.keychain
-    );
+    println!("  agent: {}", profile.name);
+    if agentd_spec::auth::for_agent(profile.name).is_some() {
+        println!(
+            "  sign in once (per user, not in this file): agentd auth connect {}",
+            profile.name
+        );
+    }
     Ok(())
 }
 

@@ -11,7 +11,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::AsyncWriteExt;
@@ -40,6 +40,8 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/sessions/{id}/stop", post(stop))
         .route("/v1/sessions/{id}/down", post(down))
         .route("/v1/agents", get(agents))
+        .route("/v1/auth", get(auth))
+        .route("/v1/auth/{agent}", put(set_auth))
         .route("/v1/agents/{name}/update", post(update_agent))
         .route("/v1/sessions/{id}/exec", get(exec_ws))
         .route("/v1/sessions/{id}/agent", get(agent_ws))
@@ -116,6 +118,24 @@ async fn agents(State(d): State<AppState>, Query(q): Query<AgentsQuery>) -> Resp
     match d.agents(q.latest == Some(1)).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+async fn auth(State(d): State<AppState>) -> Response {
+    match d.auth().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn set_auth(
+    State(d): State<AppState>,
+    UrlPath(agent): UrlPath<String>,
+    Json(body): Json<agentd_api::AuthUpdate>,
+) -> Response {
+    match d.set_auth(&agent, body).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
 

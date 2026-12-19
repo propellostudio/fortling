@@ -11,6 +11,8 @@
 //! | GET    | /v1/sessions/{id}/exec        | WebSocket, see [`exec`]    |
 //! | GET    | /v1/sessions/{id}/agent       | WebSocket, see [`agent`]   |
 //! | GET    | /v1/sessions/{id}/log         | → `Vec<serde_json::Value>` (`?tail=N`) |
+//! | GET    | /v1/auth                      | → `Vec<`[`AgentAuthStatus`]`>` |
+//! | PUT    | /v1/auth/{agent}              | [`AuthUpdate`] → [`AgentAuthStatus`] |
 //! | GET    | /v1/agents                    | → `Vec<`[`AgentInfo`]`>` (`?latest=1` asks npm) |
 //! | POST   | /v1/agents/{name}/update      | [`AgentUpdate`] → [`AgentUpdated`] (builds; minutes) |
 //! | GET    | /v1/sessions/{id}/previews    | → `Vec<`[`Preview`]`>`     |
@@ -66,6 +68,42 @@ pub struct AgentUpdated {
     pub agent: AgentInfo,
     /// What was installed, e.g. "installed claude-code 2.1.9 on base/node-24".
     pub actions: Vec<String>,
+}
+
+/// One way to sign an agent in (`GET /v1/auth`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthCredential {
+    /// e.g. `subscription`, `api-key`.
+    pub id: String,
+    pub label: String,
+    /// The variable the agent reads; it holds a placeholder in the sandbox.
+    pub env: String,
+    /// How to obtain the value.
+    pub how: String,
+    /// A value is stored in the keychain.
+    pub stored: bool,
+}
+
+/// An agent's sign-in (`GET /v1/auth`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAuthStatus {
+    /// `agent.name`.
+    pub agent: String,
+    pub label: String,
+    pub credentials: Vec<AuthCredential>,
+    /// The credential in use; `None`: not connected.
+    pub selected: Option<String>,
+    /// Hosts the credential is sent to (and only these).
+    pub hosts: Vec<String>,
+}
+
+/// Body of `PUT /v1/auth/{agent}`. `credential: None` disconnects (the stored
+/// value stays in the keychain). `value`, if given, is stored first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AuthUpdate {
+    pub credential: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
 }
 
 /// Reply of `POST /v1/sessions/{id}/down?purge=1`.

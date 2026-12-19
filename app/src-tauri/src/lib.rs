@@ -170,9 +170,46 @@ fn ui_log(message: String) {
 fn resolve_spec(repo: String, profile: Option<String>) -> Result<ResolvedView, String> {
     let path = PathBuf::from(repo).join(agentd_spec::SPEC_FILE_NAME);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // As the daemon will apply it: with the user's agent sign-in (M5.5).
+    let settings = agentd_client::paths::state_dir()
+        .ok()
+        .and_then(|d| std::fs::read(d.join("settings.json")).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
     let (resolved, _, warnings) =
-        agentd_spec::resolve(&text, profile.as_deref()).map_err(|e| e.to_string())?;
+        agentd_spec::resolve_for(&text, profile.as_deref(), Some(&settings))
+            .map_err(|e| e.to_string())?;
     Ok(ResolvedView { resolved, warnings })
+}
+
+/// Each built-in agent's sign-in, from the daemon.
+#[tauri::command]
+async fn auth_list() -> Result<Vec<agentd_api::AgentAuthStatus>, String> {
+    client()?
+        .expect::<(), _>(agentd_client::Method::GET, "/v1/auth", None)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Store a credential (the daemon writes it to the keychain) and use it for
+/// `agent`. The value is never logged.
+#[tauri::command]
+async fn auth_connect(
+    agent: String,
+    credential: String,
+    value: Option<String>,
+) -> Result<agentd_api::AgentAuthStatus, String> {
+    client()?
+        .expect(
+            agentd_client::Method::PUT,
+            &format!("/v1/auth/{agent}"),
+            Some(&agentd_api::AuthUpdate {
+                credential: Some(credential),
+                value,
+            }),
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 fn client() -> Result<Client, String> {
@@ -411,6 +448,8 @@ pub fn run() {
             ui_log,
             agents_list,
             agent_update,
+            auth_list,
+            auth_connect,
             resolve_spec,
             open_repo,
             terminal_attach,

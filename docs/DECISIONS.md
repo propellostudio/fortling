@@ -705,3 +705,49 @@ these changes as neutral: they do not widen access.
   `dev.agentd.agent` label removes them.
 - `agentd agents --latest` and the app's update hint ask npm through a container
   on the Docker host, so they need network there.
+
+## D49. The agent's own credential is per user, layered after the repo
+
+Until M5.5 every repo's `agent.yaml` named the agent's credential (e.g.
+`CLAUDE_CODE_OAUTH_TOKEN` from the keychain). That made the file decide which
+account pays, which belongs to each person, not to a committed file, and
+every new user hit "missing secrets" on the first Start.
+
+Now each built-in agent knows its credential choices and hosts
+(`crates/spec/src/auth.rs`): `claude-code` takes a subscription token or an
+API key, sent only to `api.anthropic.com`, and needs `api.anthropic.com` and
+`platform.claude.com` (checked at startup, without the credential) to start.
+The user's choice lives in `<state>/settings.json`. `merge::resolve_for` adds
+it as a `user` layer after the profile: the hosts are appended to
+`network.egress.allow`, and the secret is added unless the repo defines one of
+the same name. The resolved view shows `user` as the layer.
+
+Approval compares what the repo alone grants (the spec resolved without the
+user layer) against what was last approved; the session record keeps that as
+`approved`. So connecting or switching a credential needs no approval, while a
+repo that binds the same secret name to another host still does, because that
+entry comes from the repo's file. A repo only chooses *which* agent runs; it
+cannot change where the user's credential goes.
+
+The daemon stores the value (`PUT /v1/auth/{agent}`) so it is the keychain
+item's creator. On macOS that means the daemon, which reads it at every `up`,
+gets no access prompt. The value crosses only the user-only daemon socket (and,
+from the app, Tauri IPC in the main webview).
+
+## D50. Connect takes a pasted token; it does not run `claude setup-token`
+
+The plan was for the app to run `claude setup-token` on the host. That command
+is interactive (browser sign-in, then a full-screen terminal UI that prints the
+token), so the app would need a host terminal of its own: a shell-capable PTY on
+the user's machine, next to the sandboxed one. That is a larger surface than a
+paste field, so Connect shows the command to run in Terminal and a password
+field for the result. `agentd auth connect` does the same in the CLI.
+
+## M5.5 known limits
+
+- Codex, Gemini CLI and opencode support API keys only (no ChatGPT or Google
+  account sign-in yet).
+- A changed credential applies at the session's next `up` ("Save and restart
+  agent" in the app); running agents keep the old placeholder until then.
+- Repos with their own entry for the agent's credential keep managing it
+  themselves; the app does not offer to migrate them.

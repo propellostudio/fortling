@@ -412,6 +412,89 @@ pub async fn down(spec_path: &Path, purge: bool) -> Result<()> {
     Ok(())
 }
 
+/// `agentd auth`: each agent's sign-in.
+pub async fn auth_status(json: bool) -> Result<()> {
+    let list: Vec<agentd_api::AgentAuthStatus> = client()?
+        .expect::<(), _>(Method::GET, "/v1/auth", None)
+        .await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+    for a in list {
+        let state = match &a.selected {
+            Some(id) => {
+                let c = a.credentials.iter().find(|c| &c.id == id);
+                match c {
+                    Some(c) if c.stored => format!("connected: {} ({})", c.label, c.env),
+                    Some(c) => format!(
+                        "{}: not stored (agentd auth connect {} --credential {})",
+                        c.label, a.agent, c.id
+                    ),
+                    None => "connected".into(),
+                }
+            }
+            None => format!("not connected (agentd auth connect {})", a.agent),
+        };
+        println!("{:<12} {state}", a.agent);
+    }
+    Ok(())
+}
+
+pub async fn auth_set(
+    agent: &str,
+    credential: Option<String>,
+    value: Option<String>,
+) -> Result<()> {
+    let credential = match credential {
+        Some(c) => c,
+        None => agentd_spec::auth::for_agent(agent)
+            .map(|a| a.credentials[0].id.to_string())
+            .ok_or_else(|| anyhow::anyhow!("'{agent}' has no built-in sign-in"))?,
+    };
+    let a: agentd_api::AgentAuthStatus = client()?
+        .expect(
+            Method::PUT,
+            &format!("/v1/auth/{agent}"),
+            Some(&agentd_api::AuthUpdate {
+                credential: Some(credential),
+                value,
+            }),
+        )
+        .await?;
+    let c = a
+        .selected
+        .as_ref()
+        .and_then(|id| a.credentials.iter().find(|c| &c.id == id));
+    if let Some(c) = c {
+        println!(
+            "{}: using {}; sent only to {}. Sessions pick it up at their next `agentd up`.",
+            a.agent,
+            c.label,
+            a.hosts.join(", ")
+        );
+        if !c.stored {
+            println!(
+                "  nothing is stored for it yet: agentd auth connect {} --credential {}",
+                a.agent, c.id
+            );
+        }
+    }
+    Ok(())
+}
+
+pub async fn auth_disconnect(agent: &str) -> Result<()> {
+    client()?
+        .expect::<_, agentd_api::AgentAuthStatus>(
+            Method::PUT,
+            &format!("/v1/auth/{agent}"),
+            Some(&agentd_api::AuthUpdate::default()),
+        )
+        .await?;
+    println!("{agent}: disconnected (the keychain item is kept)");
+    Ok(())
+}
+
 /// `agentd agents`: installed and (with `latest`) newest agent CLI versions.
 pub async fn agents(latest: bool, json: bool) -> Result<()> {
     let path = if latest {

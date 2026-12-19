@@ -8,6 +8,8 @@ fn main() {
             "ui_log",
             "agents_list",
             "agent_update",
+            "auth_list",
+            "auth_connect",
             "resolve_spec",
             "open_repo",
             "terminal_attach",

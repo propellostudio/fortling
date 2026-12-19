@@ -11,6 +11,8 @@
     "allow-ui-log",
     "allow-agents-list",
     "allow-agent-update",
+    "allow-auth-list",
+    "allow-auth-connect",
     "allow-resolve-spec",
     "allow-open-repo",
     "allow-terminal-attach",

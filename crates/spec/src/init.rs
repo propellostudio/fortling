@@ -49,11 +49,6 @@ pub struct Detection {
 pub struct AgentProfile {
     pub name: &'static str,
     pub command: &'static str,
-    pub api_host: &'static str,
-    pub secret_env: &'static str,
-    pub keychain: &'static str,
-    /// Comment written above the secret: how to obtain and store it.
-    pub secret_hint: &'static str,
     /// Plain env vars that keep the agent from phoning home beyond its API.
     pub env: &'static [(&'static str, &'static str)],
 }
@@ -62,39 +57,21 @@ pub const AGENTS: &[AgentProfile] = &[
     AgentProfile {
         name: "claude-code",
         command: "claude",
-        api_host: "api.anthropic.com",
-        // Subscription login: a long-lived token from `claude setup-token`, run
-        // on the host. The sandbox never logs in interactively.
-        secret_env: "CLAUDE_CODE_OAUTH_TOKEN",
-        keychain: "keychain://agentd/claude-oauth-token",
-        secret_hint: "# Claude subscription: run `claude setup-token` on this machine (not in the\n  # sandbox), then `agentd secrets set keychain://agentd/claude-oauth-token`.\n  # For an API key instead, use ANTHROPIC_API_KEY from keychain://agentd/anthropic-api-key.",
         env: &[("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")],
     },
     AgentProfile {
         name: "codex",
         command: "codex",
-        api_host: "api.openai.com",
-        secret_env: "OPENAI_API_KEY",
-        keychain: "keychain://agentd/openai-api-key",
-        secret_hint: "# Store it with `agentd secrets set keychain://agentd/openai-api-key`.",
         env: &[],
     },
     AgentProfile {
         name: "gemini-cli",
         command: "gemini",
-        api_host: "generativelanguage.googleapis.com",
-        secret_env: "GEMINI_API_KEY",
-        keychain: "keychain://agentd/gemini-api-key",
-        secret_hint: "# Store it with `agentd secrets set keychain://agentd/gemini-api-key`.",
         env: &[],
     },
     AgentProfile {
         name: "opencode",
         command: "opencode",
-        api_host: "api.anthropic.com",
-        secret_env: "ANTHROPIC_API_KEY",
-        keychain: "keychain://agentd/anthropic-api-key",
-        secret_hint: "# Store it with `agentd secrets set keychain://agentd/anthropic-api-key`.",
         env: &[],
     },
 ];
@@ -194,14 +171,16 @@ pub fn render(d: &Detection, agent: &AgentProfile) -> String {
         String::new()
     };
 
-    let mut allow = vec![agent.api_host.to_string()];
+    let mut allow: Vec<String> = vec![];
     for r in &d.registries {
         push_unique(&mut allow, r);
     }
-    let allow = allow
-        .iter()
-        .map(|h| format!("      - {h}\n"))
-        .collect::<String>();
+    let allow = if allow.is_empty() {
+        " []\n".to_string()
+    } else {
+        let items: String = allow.iter().map(|h| format!("      - {h}\n")).collect();
+        format!("\n{items}")
+    };
 
     let mut env: Vec<(&str, &str)> = agent.env.to_vec();
     if d.frameworks.iter().any(|f| f == "Next.js") {
@@ -245,13 +224,15 @@ workspace:
 network:
   egress:
     # default: deny     # the preset blocks everything not allowed below
-    allow:
-{allow}
-secrets:
-  {hint}
-  {secret}:
-    from: {keychain}   # a reference; the value never enters the sandbox
-    hosts: [{api_host}]
+    # The agent's own API hosts are added by agentd once you sign in
+    # (`agentd auth connect {name}`, or Connect in the app). Your credential is
+    # per user, not part of this file.
+    allow:{allow}
+# Secrets this project needs beyond the agent's own sign-in, e.g.
+# secrets:
+#   NPM_TOKEN:
+#     from: keychain://agentd/npm-token   # a reference; the value never enters the sandbox
+#     hosts: [registry.npmjs.org]         # the only hosts it is ever sent to
 
 preview:
   ports: auto           # forward ports the agent's dev servers listen on
@@ -264,10 +245,6 @@ profiles:
         name = agent.name,
         command = agent.command,
         image = primary.image(),
-        secret = agent.secret_env,
-        hint = agent.secret_hint,
-        keychain = agent.keychain,
-        api_host = agent.api_host,
     )
 }
 
@@ -301,13 +278,24 @@ mod tests {
         let text = render(&d, agent("claude-code").unwrap());
         let spec = assert_valid(&text);
         assert_eq!(spec.runtime.image, "base/node-24");
-        assert_eq!(
-            spec.network.egress.allow,
-            ["api.anthropic.com", "registry.npmjs.org"]
-        );
+        // The agent's own host and credential come from the user's sign-in.
+        assert_eq!(spec.network.egress.allow, ["registry.npmjs.org"]);
+        assert!(spec.secrets.is_empty());
         assert_eq!(spec.agent.env["NEXT_TELEMETRY_DISABLED"], "1");
+        let mut user = crate::auth::UserSettings::default();
+        user.auth
+            .insert("claude-code".into(), "subscription".into());
+        let (_, signed_in, _) = crate::resolve_for(&text, None, Some(&user)).unwrap();
         assert_eq!(
-            spec.secrets["CLAUDE_CODE_OAUTH_TOKEN"].hosts,
+            signed_in.network.egress.allow,
+            [
+                "registry.npmjs.org",
+                "api.anthropic.com",
+                "platform.claude.com"
+            ]
+        );
+        assert_eq!(
+            signed_in.secrets["CLAUDE_CODE_OAUTH_TOKEN"].hosts,
             ["api.anthropic.com"]
         );
         assert!(text.contains("Detected: Node.js, Next.js."));
@@ -330,6 +318,12 @@ mod tests {
         let spec = assert_valid(&render(&go, agent("gemini-cli").unwrap()));
         assert_eq!(spec.runtime.image, "base/go-1.25");
         assert!(spec.agent.env.is_empty());
+    }
+
+    #[test]
+    fn an_empty_repo_renders_an_empty_allow_list() {
+        let spec = assert_valid(&render(&Detection::default(), agent("codex").unwrap()));
+        assert!(spec.network.egress.allow.is_empty());
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Layered merge: preset, then the file, then the selected profile.
+//! Layered merge: preset, then the file, then the selected profile, then the
+//! user's agent sign-in ([`crate::auth`]).
 //!
 //! Rules:
 //! - Objects merge key by key.
@@ -30,6 +31,8 @@ pub enum Layer {
     File,
     /// A named profile from `agent.yaml`.
     Profile(String),
+    /// The user's agent sign-in (per user, not per repo; see `auth`).
+    User,
     /// A default filled in after merging (e.g. secret injection flags).
     Builtin,
 }
@@ -40,6 +43,7 @@ impl fmt::Display for Layer {
             Layer::Preset(n) => write!(f, "preset:{n}"),
             Layer::File => write!(f, "file"),
             Layer::Profile(n) => write!(f, "profile:{n}"),
+            Layer::User => write!(f, "user"),
             Layer::Builtin => write!(f, "builtin"),
         }
     }
@@ -136,6 +140,15 @@ pub fn escape(key: &str) -> String {
 
 /// Merge preset, file and (optionally) a profile.
 pub fn resolve(file: &SpecFile, profile: Option<&str>) -> Result<Resolved, Error> {
+    resolve_for(file, profile, None)
+}
+
+/// As [`resolve`], plus the user's sign-in for the resolved agent.
+pub fn resolve_for(
+    file: &SpecFile,
+    profile: Option<&str>,
+    user: Option<&crate::auth::UserSettings>,
+) -> Result<Resolved, Error> {
     let preset_name = file.preset().to_string();
     let preset = presets::load(&preset_name)
         .ok_or_else(|| Error::Invalid(format!("unknown preset '{preset_name}'")))?;
@@ -174,6 +187,23 @@ pub fn resolve(file: &SpecFile, profile: Option<&str>) -> Result<Resolved, Error
             "",
             &mut origins,
         )?;
+    }
+
+    if let Some(user) = user {
+        let agent = value["agent"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if let Some(mut layer) = crate::auth::user_layer(&agent, user) {
+            // A secret the repo defines itself wins; the user layer only fills in.
+            if let (Some(mine), Some(repo)) = (
+                layer.get_mut("secrets").and_then(Value::as_object_mut),
+                value.get("secrets").and_then(Value::as_object),
+            ) {
+                mine.retain(|name, _| !repo.contains_key(name));
+            }
+            merge_into(&mut value, &layer, &Layer::User, "", &mut origins)?;
+        }
     }
 
     fill_builtin_defaults(&mut value, &mut origins);
