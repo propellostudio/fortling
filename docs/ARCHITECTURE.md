@@ -69,7 +69,7 @@ images/proxy/Dockerfile      The helper image: proxy + relay (built locally, nev
 images/node-24/Dockerfile    base/node-24 with the agent CLIs (built locally; D39)
 testdata/                    Fixture repos (nextjs-sample, ...); preview-ipc-probe/
                              (the M4 manual security check)
-docs/                        DECISIONS, this file
+docs/                        MVP (principles, milestones), ROADMAP, DECISIONS, this file
 ```
 
 Dependency rule: nothing above `driver` may depend on `bollard` or any other

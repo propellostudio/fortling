@@ -167,7 +167,8 @@ agentd catalog                                    # the agents agentd knows
 - Base images are pinned by tag, not digest.
 - Not built: cloud sandboxes, a team console, Windows, microVM isolation.
 
-Each milestone's full list is in [docs/DECISIONS.md](docs/DECISIONS.md).
+Each milestone's full list is in [docs/DECISIONS.md](docs/DECISIONS.md), and
+what's planned next in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 

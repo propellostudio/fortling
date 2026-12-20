@@ -1,0 +1,64 @@
+# Roadmap
+
+What's left: project setup, release engineering, then product work. Known limits of what's built are in
+[DECISIONS.md](DECISIONS.md), under each milestone; the items below come from
+those lists and from trying the MVP.
+
+## Project setup
+
+- [ ] **Project URL.** The schema's `$id` (`https://agentd.dev/schema/agent.schema.json`)
+      and the app identifier (`dev.agentd.app`) use a placeholder domain.
+      Replace them with the project's URL once there is one.
+- [ ] **CI on GitHub.** Get `.github/workflows/ci.yml` green, including the Docker
+      job (it installs gVisor on the runner).
+- [ ] **Security reporting.** Turn on GitHub's private vulnerability reporting
+      (the README points to it), or add a `SECURITY.md` with a contact address.
+- [ ] **Run through the desktop app on macOS**, Settings tab included.
+
+## Release engineering
+
+- [ ] **Release builds** from CI on tags: the CLI/daemon for macOS (arm64,
+      x86_64) and Linux (x86_64, arm64), and the desktop app bundles.
+- [ ] **macOS signing and notarization** with a Developer ID. Without a stable
+      signature, the keychain asks for access again after every update
+      (twice per Start when "Allow" is clicked rather than "Always Allow").
+- [ ] **Development signing on macOS:** a script that signs each local build
+      with a self-signed code-signing certificate the developer creates, so
+      "Always Allow" survives rebuilds.
+- [ ] **The helper image** (egress proxy and preview relay) is built locally by
+      `scripts/build-images.sh` and never pulled (D34). Build it on first use,
+      or ship it with the release, so users don't run a script.
+- [ ] **Pin base images by digest** (`node:24-bookworm-slim`,
+      `python:3.13-slim-bookworm`, `golang:1.25-bookworm`); they're pinned by tag.
+- [ ] **Agent catalog signing.** The maintainers create the signing key pair
+      outside this repository and add only the public key to `TRUSTED_KEYS`;
+      decide where signed catalogs are published and set a default update URL
+      ([CATALOG.md](CATALOG.md)). Until then, `catalog update` refuses every update.
+
+## Product
+
+- [ ] **Other agents end to end:** test Codex, Gemini CLI and opencode the way
+      Claude Code is tested, and add their account sign-in (they take API keys
+      only today).
+- [ ] **Say what Start is waiting on.** The first Start builds the image
+      (1–3 minutes) and the app shows only "Starting…"; it also waits silently
+      on the macOS keychain prompt. Show build progress and "waiting for
+      keychain access".
+- [ ] **Catalog in the app:** a view of the agents and an update button (the
+      CLI has both).
+- [ ] **Catalog key rotation and revocation** beyond shipping a new release.
+- [ ] **Garbage-collect old agent layers** (today: `docker image prune` with
+      the `dev.agentd.agent` label).
+- [ ] **Persist the preview host-rewrite toggle** in `preview.ports[].rewriteHost`;
+      it resets when the daemon restarts.
+- [ ] **Activity log coverage:** shell commands come from a bash hook inside
+      the sandbox; `sh`, other shells and programs started directly are not
+      seen.
+- [ ] **Settings form:** it refuses edits it can't make while keeping the
+      file's layout (unusual YAML), and asks for a hand edit; widen what it
+      handles if people hit that often.
+
+## Later (out of the MVP's scope)
+
+Cloud sandboxes, a team web console, SSO, microVM isolation, Mac and GPU
+runners, attestations, a registry, Windows support ([MVP.md](MVP.md)).
