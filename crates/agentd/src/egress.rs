@@ -155,6 +155,11 @@ pub async fn read_secrets(
         let mut missing = vec![];
         for (name, from) in refs {
             let r: SecretRef = from.parse().map_err(|e| anyhow!("secrets.{name}: {e}"))?;
+            if matches!(r, SecretRef::Keychain { .. }) {
+                // Each of these can be a keychain prompt on macOS: say which
+                // item and why (never the value).
+                tracing::info!(secret = %name, item = %r, "reading keychain item");
+            }
             match store.get(&r) {
                 Ok(v) => {
                     out.insert(name, v.expose().to_string());
