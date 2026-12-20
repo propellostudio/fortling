@@ -953,3 +953,23 @@ host" no longer re-runs `up` either: the app notes that the change applies at
 the next Start, which asks for approval if it widens access. Reason: a person
 should be able to look at, and change, what a repo asks for before anything of
 theirs is used for it.
+
+## D60. Only Start reads the keychain; background work reuses that value or waits
+
+A restarted daemon used to reconnect each running session on its own: the
+next tick read the session's secrets and reconfigured its proxy. On macOS that
+read is a keychain prompt nobody asked for, and if it was denied the tick
+failed and asked again every 10 s, without end.
+
+Now `prepare` reads the secret store only for `up` (Start, Approve and start).
+It keeps the values in daemon memory for that session (they are already in
+the proxy's memory), and background work uses them: a crashed proxy is
+reconfigured, and a tightening edit is applied right away, as before (D23).
+`env://` secrets are still read in the background, since that never prompts. A
+keychain secret not read since the daemon started is never read in the
+background. The session's proxy then stays unconfigured, and an unconfigured
+proxy refuses everything (D33), so the sandbox has no network until the
+person clicks Start. Status says so once, rather than logging every tick. An
+agent.yaml edit in that state waits for Start too, shown as pending
+(`needs restart`). This also covers tightening edits that don't touch the
+network; the sandbox has no network meanwhile, which is tighter than any edit.

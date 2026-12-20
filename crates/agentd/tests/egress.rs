@@ -305,16 +305,80 @@ async fn a_dead_proxy_is_restarted_and_reconfigured() {
 }
 
 #[tokio::test]
-async fn a_restarted_daemon_reattaches_and_keeps_placeholders() {
+async fn a_restarted_daemon_waits_for_start_to_read_the_keychain() {
     let e = env(SPEC, true);
     e.up_yes().await;
+    assert_eq!(e.store.reads(), 1, "up reads the key once");
     let ph = e.last_config()["secrets"][0]["placeholder"].clone();
+    let opened = e.fake.proxy_channels_opened(&e.id());
+
+    // Restarted: the background loop does not read the keychain (on macOS,
+    // a prompt nobody asked for, repeated every tick if denied). The proxy
+    // stays unconfigured, so the sandbox has no network meanwhile.
+    let again = new_daemon(&e.state, e.fake.clone(), e.store.clone());
+    for _ in 0..3 {
+        again.tick().await;
+    }
+    assert_eq!(e.store.reads(), 1, "no keychain read without Start");
+    assert_eq!(e.fake.proxy_channels_opened(&e.id()), opened);
+    let st = again.status(&e.id()).await.unwrap();
+    assert!(st.last_error.unwrap().contains("click Start"));
+
+    // An edit that would apply at once waits for Start too.
+    std::fs::write(&e.spec, SPEC.replace(", registry.npmjs.org", "")).unwrap();
+    again.on_file_changed(&e.spec).await;
+    assert_eq!(e.store.reads(), 1);
+    let st = again.status(&e.id()).await.unwrap();
+    assert_eq!(st.pending.unwrap().reason, PendingReason::NeedsRestart);
+
+    // Start: one read, reattached, same placeholder, no recreate.
+    let r = again
+        .up(UpRequest {
+            spec_path: e.spec.clone(),
+            profile: None,
+            approve: None,
+        })
+        .await;
+    assert!(r.is_ok(), "narrowing needs no approval");
+    assert_eq!(e.store.reads(), 2);
+    assert_eq!(e.fake.proxy_channels_opened(&e.id()), opened + 1);
+    assert_eq!(e.last_config()["secrets"][0]["placeholder"], ph);
+    assert_eq!(e.creates(), 1, "no recreate after a daemon restart");
+    let st = again.status(&e.id()).await.unwrap();
+    assert!(st.last_error.is_none() && st.pending.is_none(), "{st:?}");
+}
+
+#[tokio::test]
+async fn background_work_reuses_the_value_from_start() {
+    // Within one daemon run, a dead proxy and a tightening edit are handled
+    // without reading the keychain again.
+    let e = env(SPEC, true);
+    e.up_yes().await;
+    e.fake.kill_proxy(&e.id());
+    e.daemon.tick().await;
+    std::fs::write(&e.spec, SPEC.replace(", registry.npmjs.org", "")).unwrap();
+    e.daemon.on_file_changed(&e.spec).await;
+    assert_eq!(e.store.reads(), 1);
+    let cfg = e.last_config();
+    assert_eq!(
+        cfg["egress"]["allow"],
+        serde_json::json!(["api.anthropic.com"])
+    );
+    assert_eq!(cfg["secrets"][0]["value"], REAL);
+}
+
+#[tokio::test]
+async fn a_restarted_daemon_reattaches_by_itself_without_keychain_secrets() {
+    let e = env(
+        "version: 1\nruntime: { driver: fake }\nnetwork: { egress: { allow: [registry.npmjs.org] } }\n",
+        false,
+    );
+    e.up_yes().await;
     let opened = e.fake.proxy_channels_opened(&e.id());
     let again = new_daemon(&e.state, e.fake.clone(), e.store.clone());
     again.tick().await;
     assert_eq!(e.fake.proxy_channels_opened(&e.id()), opened + 1);
-    assert_eq!(e.last_config()["secrets"][0]["placeholder"], ph);
-    assert_eq!(e.creates(), 1, "no recreate after a daemon restart");
+    assert!(again.status(&e.id()).await.unwrap().last_error.is_none());
 }
 
 #[tokio::test]

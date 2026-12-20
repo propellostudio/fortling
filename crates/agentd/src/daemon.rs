@@ -10,7 +10,7 @@
 //! when `agentd up` (with approval, if it widens access) or the file watcher
 //! accepts it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -102,6 +102,30 @@ struct Prepared {
     ca: Option<agentd_proxy::protocol::Ca>,
 }
 
+/// Where `prepare` gets secret values.
+#[derive(Clone, Copy)]
+enum Read {
+    /// From the keychain (or environment): `up` only, i.e. the person asked.
+    Store,
+    /// Background work: values from the last `up` in this daemon run.
+    Background,
+}
+
+/// Background work needs a secret that only `up` may read (D60).
+#[derive(Debug)]
+struct NeedsStart;
+
+impl std::fmt::Display for NeedsStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "agentd restarted: click Start (or run `agentd up`) to reconnect this session's \
+             network; until then it has none. agentd does not read the keychain on its own.",
+        )
+    }
+}
+
+impl std::error::Error for NeedsStart {}
+
 struct Session {
     record: Record,
     pending: Option<Pending>,
@@ -134,6 +158,10 @@ pub struct Daemon {
     versions: images::Versions,
     log: Arc<activity::Log>,
     workspaces: activity::Workspaces,
+    /// Secret values read at each session's last `up` in this daemon run,
+    /// reused by background work so only `up` (Start) reads the keychain
+    /// (D60). Memory only; lost when the daemon restarts.
+    secret_values: StdMutex<HashMap<String, HashMap<String, String>>>,
 }
 
 /// Digest of a resolved spec, used to bind an approval to exactly what was shown.
@@ -208,6 +236,7 @@ impl Daemon {
             terminals: terminal::Terminals::with_log(log.clone()),
             log,
             workspaces: activity::Workspaces::default(),
+            secret_values: StdMutex::default(),
             previews: preview::Previews::default(),
         }))
     }
@@ -342,12 +371,23 @@ impl Daemon {
         id: &str,
         spec: &ResolvedSpec,
         old: &BTreeMap<String, String>,
+        read: Read,
     ) -> Result<Option<Prepared>> {
         if !egress::needs_proxy(spec) {
             return Ok(None);
         }
         let files = SessionFiles::new(&self.cfg.state_dir, id);
-        let values = egress::read_secrets(self.cfg.secrets.clone(), spec).await?;
+        let values = match read {
+            Read::Store => {
+                let v = egress::read_secrets(self.cfg.secrets.clone(), spec).await?;
+                self.secret_values
+                    .lock()
+                    .unwrap()
+                    .insert(id.to_string(), v.clone());
+                v
+            }
+            Read::Background => self.background_values(id, spec).await?,
+        };
         let ca = if spec.secrets.is_empty() {
             None
         } else {
@@ -363,6 +403,38 @@ impl Daemon {
             trust: ca.as_ref().map(|_| (files.bundle(), files.ca_cert())),
         };
         Ok(Some(Prepared { plan, values, ca }))
+    }
+
+    /// Secret values for background work: those read at this session's last
+    /// `up`, plus `env://` ones (no prompt). A keychain secret not read since
+    /// the daemon started fails with [`NeedsStart`]: reading it could show a
+    /// keychain prompt the person did not ask for.
+    async fn background_values(
+        &self,
+        id: &str,
+        spec: &ResolvedSpec,
+    ) -> Result<HashMap<String, String>> {
+        let cached = self
+            .secret_values
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        let mut out = HashMap::new();
+        let mut from_env = spec.clone();
+        from_env.secrets.clear();
+        for (name, s) in &spec.secrets {
+            if let Some(v) = cached.get(name) {
+                out.insert(name.clone(), v.clone());
+            } else if s.from.starts_with("env://") {
+                from_env.secrets.insert(name.clone(), s.clone());
+            } else {
+                return Err(NeedsStart.into());
+            }
+        }
+        out.extend(egress::read_secrets(self.cfg.secrets.clone(), &from_env).await?);
+        Ok(out)
     }
 
     /// Tell the sandbox's proxy what to enforce, and wait until it does.
@@ -460,6 +532,7 @@ impl Daemon {
         self.terminals.forget(id);
         self.workspaces.forget(id);
         self.log.forget_secrets(id);
+        self.secret_values.lock().unwrap().remove(id);
         self.previews.forget(id);
         let _ = std::fs::remove_dir_all(SessionFiles::new(&self.cfg.state_dir, id).dir);
         let _ = std::fs::remove_file(
@@ -570,7 +643,7 @@ impl Daemon {
             .map(|r| r.placeholders.clone())
             .unwrap_or_default();
         let prepared = self
-            .prepare(&id, &spec, &old_placeholders)
+            .prepare(&id, &spec, &old_placeholders, Read::Store)
             .await
             .map_err(UpError::Invalid)?;
         let desired = sandbox::build(
@@ -1119,9 +1192,19 @@ impl Daemon {
     pub async fn tick(&self) {
         let mut sessions = self.sessions.lock().await;
         for s in sessions.values_mut() {
-            if let Err(e) = self.tick_one(s).await {
-                tracing::warn!(session = %s.record.id, "reconcile failed: {e:#}");
-                s.last_error = Some(format!("{e:#}"));
+            match self.tick_one(s).await {
+                Err(e) if e.is::<NeedsStart>() => {
+                    let msg = e.to_string();
+                    if s.last_error.as_deref() != Some(msg.as_str()) {
+                        tracing::info!(session = %s.record.id, "{msg}");
+                        s.last_error = Some(msg);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(session = %s.record.id, "reconcile failed: {e:#}");
+                    s.last_error = Some(format!("{e:#}"));
+                }
+                Ok(()) => {}
             }
         }
     }
@@ -1165,7 +1248,7 @@ impl Daemon {
                         driver.start(&r.id).await?;
                     }
                     let p = self
-                        .prepare(&r.id, &r.applied, &r.placeholders)
+                        .prepare(&r.id, &r.applied, &r.placeholders, Read::Background)
                         .await?
                         .ok_or_else(|| anyhow!("sandbox has a proxy but the spec needs none"))?;
                     self.push_egress(driver.as_ref(), &r.id, &r.applied, &p)
@@ -1177,7 +1260,9 @@ impl Daemon {
             _ => {
                 tracing::info!(session = %r.id, "sandbox missing or stopped: reconciling");
                 let host = self.host_context(driver.as_ref()).await?;
-                let p = self.prepare(&r.id, &r.applied, &r.placeholders).await?;
+                let p = self
+                    .prepare(&r.id, &r.applied, &r.placeholders, Read::Background)
+                    .await?;
                 let image = match &r.image {
                     // The image resolved at `up` is part of what was applied.
                     Some(i) => i.clone(),
@@ -1309,7 +1394,20 @@ impl Daemon {
         };
         let driver = self.driver(&r.driver)?;
         let host = self.host_context(driver.as_ref()).await?;
-        let prepared = self.prepare(&r.id, &spec, &r.placeholders).await?;
+        let prepared = match self
+            .prepare(&r.id, &spec, &r.placeholders, Read::Background)
+            .await
+        {
+            Err(e) if e.is::<NeedsStart>() => {
+                // Applies at the next Start, which reads the keychain.
+                s.pending = Some(Pending {
+                    reason: PendingReason::NeedsRestart,
+                    changes,
+                });
+                return Ok(());
+            }
+            other => other?,
+        };
         let desired = sandbox::build(
             &r.id,
             &r.spec_path,

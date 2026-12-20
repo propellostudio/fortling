@@ -245,12 +245,24 @@ pub fn placeholder() -> String {
     format!("{PLACEHOLDER_PREFIX}{hex}")
 }
 
-/// An in-memory store for tests.
+/// An in-memory store for tests. Counts value reads (`reads`): each would be
+/// a keychain prompt on macOS.
 #[derive(Debug, Default)]
-pub struct MemoryStore(std::sync::Mutex<std::collections::HashMap<String, String>>);
+pub struct MemoryStore(
+    std::sync::Mutex<std::collections::HashMap<String, String>>,
+    std::sync::atomic::AtomicUsize,
+);
+
+impl MemoryStore {
+    /// How many times a value was read with `get`.
+    pub fn reads(&self) -> usize {
+        self.1.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
 
 impl SecretStore for MemoryStore {
     fn get(&self, r: &SecretRef) -> Result<SecretValue, SecretError> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.0
             .lock()
             .unwrap()
@@ -266,6 +278,10 @@ impl SecretStore for MemoryStore {
             .unwrap()
             .insert(r.to_string(), value.expose().to_string());
         Ok(())
+    }
+
+    fn exists(&self, r: &SecretRef) -> Result<bool, SecretError> {
+        Ok(self.0.lock().unwrap().contains_key(&r.to_string()))
     }
 }
 
