@@ -973,3 +973,14 @@ person clicks Start. Status says so once, rather than logging every tick. An
 agent.yaml edit in that state waits for Start too, shown as pending
 (`needs restart`). This also covers tightening edits that don't touch the
 network; the sandbox has no network meanwhile, which is tighter than any edit.
+
+## D61. Docker's embedded DNS listener is not a preview
+
+Every sandbox with egress sits on its own Docker network, and on such networks
+Docker binds its embedded DNS server inside the container's network namespace
+at 127.0.0.11, on a random high port, from the engine (no process in the
+sandbox owns it). With `preview.ports: auto` it showed up as a preview that
+only ever failed ("connection closed before message completed"). The Docker
+driver drops listeners on 127.0.0.11 before reporting ports. The sandbox does
+not use that resolver (its DNS is the egress proxy, D29), so nothing else
+changes.

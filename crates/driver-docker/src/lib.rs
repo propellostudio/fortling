@@ -1231,8 +1231,28 @@ impl SandboxDriver for DockerDriver {
         // tcp6 is missing when IPv6 is disabled; cat still prints tcp and exits 1.
         let (_, out, _) =
             run_to_completion(self, name, &["cat", "/proc/net/tcp", "/proc/net/tcp6"]).await?;
-        Ok(parse_proc_net_tcp(&String::from_utf8_lossy(&out)))
+        Ok(parse_proc_net_tcp(&without_docker_dns(
+            &String::from_utf8_lossy(&out),
+        )))
     }
+}
+
+/// `/proc/net/tcp` lines without Docker's embedded DNS server. On a
+/// user-defined network (every sandbox with egress), Docker binds it inside the
+/// container's network namespace at 127.0.0.11 on a random high port, from the
+/// engine rather than any process in the sandbox. It is not a dev server: as a
+/// preview it only fails ("connection closed before message completed").
+fn without_docker_dns(text: &str) -> String {
+    /// 127.0.0.11 as /proc/net/tcp writes it (little-endian hex), then ':'.
+    const DOCKER_DNS: &str = "0B00007F:";
+    text.lines()
+        .filter(|l| {
+            l.split_whitespace()
+                .nth(1)
+                .is_none_or(|addr| !addr.starts_with(DOCKER_DNS))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 struct DockerExec {
@@ -1379,6 +1399,17 @@ pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn docker_dns_is_not_a_listening_port() {
+        // Seen in a proxied sandbox with nothing running: only Docker's DNS.
+        let text = "  sl  local_address rem_address   st\n   0: 0B00007F:B0A9 00000000:0000 0A x\n   1: 00000000:0BB8 00000000:0000 0A x\n   2: 0100007F:1435 00000000:0000 0A x\n";
+        let ports: Vec<u16> = parse_proc_net_tcp(&without_docker_dns(text))
+            .into_iter()
+            .map(|p| p.port)
+            .collect();
+        assert_eq!(ports, [3000, 5173]);
+    }
 
     #[test]
     fn relay_tarball_round_trips_to_a_root_owned_executable() {

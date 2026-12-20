@@ -83,6 +83,10 @@ fn session(isolation: &str) {
         repo: repo.clone(),
     };
     d.ok(&["up", "--yes"], &repo);
+    // Nothing serves yet: Docker's DNS listener (127.0.0.11, on networks with
+    // egress) is not a preview.
+    let previews: Vec<Value> = serde_json::from_str(&d.ok(&["previews", "--json"], &repo)).unwrap();
+    assert!(previews.is_empty(), "{previews:?}");
 
     let script = "cd /workspace && echo hi > made-in-sandbox.txt \
         && (curl -s -m 5 -o /dev/null https://example.com || true) \
