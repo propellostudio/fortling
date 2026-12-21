@@ -94,4 +94,4 @@ echo
 echo "Done. gVisor: ${GVISOR}"
 docker info --format 'runtimes: {{range $k, $v := .Runtimes}}{{$k}} {{end}}'
 echo "VM address(es): $(hostname -I)"
-echo "Next: set TEST_VM=agent@<one of the addresses above>"
+echo "Next: pin the host key (docs/TEST_VM.md), then set TEST_VM=agent@<one of the addresses above>"

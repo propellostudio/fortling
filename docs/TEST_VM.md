@@ -1,9 +1,8 @@
 # The test VM
 
 Docker- and gVisor-backed tests, including the release-blocking security tests
-from M2 onward, run in a dedicated **UTM** Linux VM. The test
-scripts reach it over SSH with a dedicated key, copy the working tree there, and
-run `cargo test`. The tests
+from M2 onward, run in a dedicated **UTM** Linux VM. The scripts in `scripts/test-vm/` reach it
+over SSH with a dedicated key, copy the working tree there, and run `cargo test`. The tests
 create real containers. Whoever writes them therefore controls that VM's Docker
 engine, which is root on the VM. **The VM is the boundary**: it must hold nothing
 of value and have no path into your Mac beyond the network (DECISIONS D17).
@@ -26,10 +25,17 @@ of value and have no path into your Mac beyond the network (DECISIONS D17).
    - Do **not** import SSH keys from GitHub or Launchpad.
    - Don't sign in to anything inside the VM, and don't copy credentials, SSH keys
      or git tokens into it.
-4. After the reboot, find the VM's address (`hostname -I` on its console). From
-   **Terminal on your Mac**, in the project folder, copy the setup script in with
-   your admin user's password and run it with the test key's public half (create
-   it first: `ssh-keygen -t ed25519 -N '' -f .dev/test-vm/id_ed25519`):
+4. From **Terminal on your Mac**, in the project folder, create the test key. It
+   is used for this VM only; `.dev/` is git-ignored:
+
+   ```sh
+   mkdir -p .dev/test-vm
+   ssh-keygen -t ed25519 -N '' -C fortling-test-vm -f .dev/test-vm/id_ed25519
+   ```
+
+5. After the reboot, find the VM's address (`hostname -I` on its console). Copy
+   the setup script in with your admin user's password and run it with the test
+   key's public half:
 
    ```sh
    scp scripts/test-vm/setup.sh <admin>@<vm-address>:
@@ -39,9 +45,19 @@ of value and have no path into your Mac beyond the network (DECISIONS D17).
    It installs Docker, gVisor and Rust, and creates the `agent` user. That user
    logs in only with that key and can use Docker. At the end it prints the VM's
    address.
-5. Shut the VM down and **Clone** it in UTM. The clone is your clean reset point:
+6. Pin the VM's host key. On the VM's console, run
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. On the Mac, run:
+
+   ```sh
+   ssh-keyscan -t ed25519 <vm-address> > .dev/test-vm/known_hosts
+   ssh-keygen -lf .dev/test-vm/known_hosts
+   ```
+
+   The two fingerprints must match. If they don't, delete
+   `.dev/test-vm/known_hosts` and find out why before going on. Repeat this step
+   if the VM's address changes.
+7. Shut the VM down and **Clone** it in UTM. The clone is your clean reset point:
    if anything ever looks wrong, delete the VM and clone again.
-6. Start the VM and set `TEST_VM=agent@<address>` for the scripts below.
 
 ## Running the tests
 
