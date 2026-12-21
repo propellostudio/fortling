@@ -80,19 +80,23 @@
 
 <div class="preview">
   <div class="bar">
-    {#each previews as p (p.port)}
-      <button class:active={p.port === selected} onclick={() => (selected = p.port)} title={p.url}>
-        :{p.port}
-      </button>
-    {/each}
+    <button class="iconbtn" aria-label="Reload" disabled={!current} onclick={() => backend.previewReload().catch((e) => (error = String(e)))}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M20 11a8 8 0 10-2.3 5.7M20 4v7h-7"></path></svg>
+    </button>
+    {#if previews.length}
+      <select aria-label="Dev server" class="mono" bind:value={selected}>
+        {#each previews as p (p.port)}<option value={p.port}>:{p.port}</option>{/each}
+      </select>
+    {:else}
+      <span class="muted waiting">Waiting for a dev server</span>
+    {/if}
+    <span class="spacer"></span>
     {#if current}
-      <span class="spacer"></span>
       <label title="Send Host: localhost:{current.port} to the dev server. Turn off for apps that need their real origin.">
         <input type="checkbox" checked={current.rewrite_host} onchange={toggleRewrite} />
         Rewrite host
       </label>
-      <button onclick={() => backend.previewReload().catch((e) => (error = String(e)))}>Reload</button>
-      <button onclick={() => backend.previewOpenExternal(current!.url).catch((e) => (error = String(e)))}>
+      <button class="btn small" onclick={() => backend.previewOpenExternal(current!.url).catch((e) => (error = String(e)))}>
         Open in browser
       </button>
     {/if}
@@ -115,16 +119,23 @@
     min-height: 0;
   }
   .bar {
+    height: 44px;
+    flex: none;
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--border);
+    gap: 8px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--surface);
     font-size: 12px;
   }
-  .bar button.active {
-    font-weight: 600;
-    text-decoration: underline;
+  .bar select {
+    min-height: 32px;
+    min-width: 120px;
+    font-size: 13px;
+  }
+  .waiting {
+    font-size: 13px;
   }
   .spacer {
     flex: 1;
@@ -133,19 +144,22 @@
     display: flex;
     align-items: center;
     gap: 4px;
+    color: var(--muted);
   }
   .viewport {
     flex: 1;
     min-height: 0;
   }
   .placeholder {
-    padding: 12px;
+    max-width: 340px;
+    margin: 0 auto;
+    padding: 48px 24px;
+    text-align: center;
+    line-height: 1.55;
     color: var(--muted);
   }
   .error {
-    margin: 4px 8px;
-    color: var(--danger);
+    margin: 4px 10px;
     font-size: 12px;
-    white-space: pre-wrap;
   }
 </style>

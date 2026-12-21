@@ -1,21 +1,34 @@
 <script lang="ts">
+  // The main window: a header with the
+  // project switcher and Start/Stop, the agent terminal and the preview side by
+  // side, and a drawer with Activity and Access. Settings is a full view.
+  // Connect, approval and the new-agent.yaml review are sheets over the window.
   import {
     backend,
-    layerLabel,
     type AgentAuthStatus,
     type Change,
     type InitPreview,
+    type Projects,
+    type RecentProject,
     type ResolvedView,
     type SessionStatus,
   } from "./lib/backend";
+  import AccessSummary from "./lib/AccessSummary.svelte";
   import Activity from "./lib/Activity.svelte";
+  import ApproveSheet from "./lib/ApproveSheet.svelte";
+  import ConnectSheet from "./lib/ConnectSheet.svelte";
+  import InitSheet from "./lib/InitSheet.svelte";
   import Preview from "./lib/Preview.svelte";
   import Settings from "./lib/Settings.svelte";
   import Terminal from "./lib/Terminal.svelte";
+  import Welcome from "./lib/Welcome.svelte";
   import { onMount } from "svelte";
 
   let repo = $state("");
+  /** `repo`, canonical, as the daemon and the recent list know it. */
+  let dir = $state("");
   let profile = $state("");
+  let profiles = $state<string[]>([]);
   let view = $state<ResolvedView | null>(null);
   let session = $state<SessionStatus | null>(null);
   /** The repo `session` belongs to. */
@@ -31,36 +44,69 @@
   // Agent sign-in (per user, kept by the daemon in the keychain).
   let auth = $state<AgentAuthStatus | null>(null);
   let connecting = $state(false);
-  let credential = $state("");
-  let secret = $state("");
-  // Bottom drawer: the session's activity log, the settings form, or the resolved spec.
-  let drawer = $state<"activity" | "settings" | "spec">("activity");
+  let connectInitial = $state("");
   // A repo without agent.yaml: the starter `fortling init` would write, for review.
   let init = $state<InitPreview | null>(null);
+  let page = $state<"session" | "settings">("session");
+  let drawer = $state<"activity" | "access">("activity");
+  let projects = $state<Projects>({ reopen: false, recent: [] });
+  let switcher = $state(false);
+
+  let running = $derived(session?.phase === "running");
+  let sheetOpen = $derived(!!init || (connecting && !!auth) || !!approval);
+  let name = $derived(nameOf(dir || repo));
+  let agentLabel = $derived(auth?.label ?? (view ? valueAt("/agent/name") : "The agent"));
+  let chosen = $derived(auth?.credentials.find((c) => c.id === auth!.selected) ?? null);
+  let signIn = $derived(
+    auth
+      ? chosen?.stored
+        ? `${auth.label}: signed in with ${chosen.label}.`
+        : `${auth.label} is not connected yet. Start asks for it.`
+      : null,
+  );
+
+  function nameOf(path: string): string {
+    return path.split("/").filter(Boolean).pop() ?? path;
+  }
+  function home(path: string): string {
+    return path.replace(/^\/(Users|home)\/[^/]+/, "~");
+  }
 
   onMount(() => {
-    let unlisten: (() => void) | undefined;
+    const offs: (() => void)[] = [];
     backend
       .onMenu((action) => (action === "open-project" ? pick() : closeProject(true)))
-      .then((u) => (unlisten = u))
+      .then((u) => offs.push(u))
       .catch((err) => (error = String(err)));
+    backend
+      .onDrop((path) => openPath(path, ""))
+      .then((u) => offs.push(u))
+      .catch(() => {});
     restore();
-    return () => unlisten?.();
+    return () => offs.forEach((u) => u());
   });
 
-  // At launch, reopen the last project that opened with an agent.yaml. Only
-  // opened, as when chosen: nothing runs until Start (D59).
+  // At launch, reopen the last project that opened with an agent.yaml, unless
+  // it was closed. Only opened: nothing runs until Start (D59).
   async function restore() {
-    const last = await backend.lastProject().catch(() => null);
-    if (!last || repo) return;
+    projects = await backend.projects().catch(() => projects);
+    const last = projects.recent[0];
+    if (!projects.reopen || !last || repo) return;
     const c = await backend.repoCheck(last.repo).catch(() => null);
     if (!c?.hasSpec) {
-      // Moved, deleted, or its agent.yaml is gone: start empty.
-      backend.setLastProject(null, null).catch(() => {});
+      // Moved, deleted, or its agent.yaml is gone: start empty, and forget it.
+      await backend.projectClosed(last.repo).catch(() => {});
+      projects = await backend.projects().catch(() => projects);
       return;
     }
-    repo = last.repo;
-    profile = last.profile ?? "";
+    await openPath(last.repo, last.profile ?? "");
+  }
+
+  async function openPath(path: string, p: string) {
+    switcher = false;
+    repo = path;
+    profile = p;
+    page = "session";
     await openOnly();
   }
 
@@ -68,7 +114,9 @@
    * daemon, as when the window closes. `forget`: don't reopen it at launch. */
   function closeProject(forget: boolean) {
     repo = "";
+    dir = "";
     profile = "";
+    profiles = [];
     view = null;
     auth = null;
     session = null;
@@ -80,33 +128,13 @@
     error = null;
     latest = null;
     installed = null;
-    if (forget) backend.setLastProject(null, null).catch(() => {});
-  }
-
-  async function chooseInitAgent(agent: string) {
-    loading = true;
-    try {
-      init = await backend.initPreview(repo, agent);
-    } catch (err) {
-      error = String(err);
-    } finally {
-      loading = false;
-    }
-  }
-
-  async function createSpec() {
-    if (!init) return;
-    loading = true;
-    error = null;
-    try {
-      await backend.initSave(repo, init.agent, init.text);
-    } catch (err) {
-      error = String(err);
-      return;
-    } finally {
-      loading = false;
-    }
-    await openOnly();
+    switcher = false;
+    page = "session";
+    if (forget) backend.projectClosed(null).catch(() => {});
+    backend
+      .projects()
+      .then((p) => (projects = p))
+      .catch(() => {});
   }
 
   // After agent.yaml is saved (Settings, "Allow this host"): show the new
@@ -114,7 +142,13 @@
   // which asks for approval if it widens access; nothing restarts by itself.
   async function afterSaved() {
     view = await backend.resolveSpec(repo, profile || null).catch(() => null);
+    await loadProfiles();
     if (session) notes = [...notes.filter((n) => !n.startsWith("agent.yaml saved")), "agent.yaml saved: click Start to apply"];
+  }
+
+  async function loadProfiles() {
+    const s = await backend.settingsLoad(repo, null).catch(() => null);
+    profiles = Object.keys((s?.file?.profiles as Record<string, unknown> | undefined) ?? {});
   }
 
   /** The repo's agent sign-in status (whether a credential is stored; never its value). */
@@ -132,21 +166,24 @@
       const o = view!.origins[`/secrets/${c.env}/from`];
       return o && o.layer.kind !== "user";
     });
-    const chosen = auth.credentials.find((c) => c.id === auth!.selected);
-    if (repoManaged || chosen?.stored) return true;
-    credential = chosen?.id ?? auth.credentials[0].id;
-    connecting = true;
+    const selected = auth.credentials.find((c) => c.id === auth!.selected);
+    if (repoManaged || selected?.stored) return true;
+    openConnect();
     return false;
   }
 
-  async function connect(e: SubmitEvent) {
-    e.preventDefault();
+  function openConnect() {
+    if (!auth) return;
+    connectInitial = auth.selected ?? auth.credentials[0].id;
+    connecting = true;
+  }
+
+  async function connect(credential: string, value: string | null) {
     if (!auth) return;
     loading = true;
     error = null;
     try {
-      auth = await backend.authConnect(auth.agent, credential, secret || null);
-      secret = "";
+      auth = await backend.authConnect(auth.agent, credential, value);
       connecting = false;
     } catch (err) {
       error = String(err);
@@ -184,15 +221,6 @@
     }
   }
 
-  // Leaf rows of the resolved view, in pointer order.
-  let rows = $derived(
-    view
-      ? Object.entries(view.origins)
-          .filter(([ptr]) => !/\/\d+$/.test(ptr))
-          .sort(([a], [b]) => a.localeCompare(b))
-      : [],
-  );
-
   function valueAt(ptr: string): string {
     let v: unknown = view?.value;
     for (const seg of ptr.split("/").slice(1)) {
@@ -205,12 +233,10 @@
   // Choosing a repo only opens it: its resolved spec, settings and sign-in
   // status. Nothing runs, and no credential is read, until Start.
   async function pick() {
+    switcher = false;
     try {
-      const dir = await backend.pickRepo();
-      if (dir) {
-        repo = dir;
-        await openOnly();
-      }
+      const picked = await backend.pickRepo();
+      if (picked) await openPath(picked, "");
     } catch (err) {
       error = String(err);
     }
@@ -232,16 +258,28 @@
     }
     try {
       const c = await backend.repoCheck(repo);
+      dir = c.dir;
       if (!c.hasSpec) {
         // Offer the starter agent.yaml; declining closes the project.
         view = null;
         auth = null;
+        profiles = [];
         init = await backend.initPreview(repo, null);
         return;
       }
       view = await backend.resolveSpec(repo, profile || null);
-      await loadAuth();
-      backend.setLastProject(c.dir, profile || null).catch(() => {});
+      await Promise.all([loadAuth(), loadProfiles()]);
+      backend.projectOpened(c.dir, profile || null).catch(() => {});
+      // Already running in the daemon (started earlier): show it.
+      if (!session) {
+        const sessions = await backend.sessionsList().catch(() => []);
+        const s = sessions.find((x) => x.spec_path === `${c.dir}/agent.yaml` && x.phase === "running");
+        if (s) {
+          session = s;
+          sessionRepo = repo;
+          checkUpdates(s);
+        }
+      }
     } catch (err) {
       view = null;
       auth = null;
@@ -249,9 +287,30 @@
     }
   }
 
-  async function open(e: SubmitEvent) {
-    e.preventDefault();
-    await start(null);
+  async function chooseInitAgent(agent: string) {
+    loading = true;
+    try {
+      init = await backend.initPreview(repo, agent);
+    } catch (err) {
+      error = String(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function createSpec() {
+    if (!init) return;
+    loading = true;
+    error = null;
+    try {
+      await backend.initSave(repo, init.agent, init.text);
+    } catch (err) {
+      error = String(err);
+      return;
+    } finally {
+      loading = false;
+    }
+    await openOnly();
   }
 
   // `fortling up`, then the agent terminal. Widening changes wait for approval.
@@ -278,369 +337,420 @@
       loading = false;
     }
   }
+
+  async function stop() {
+    if (!session) return;
+    loading = true;
+    error = null;
+    try {
+      session = await backend.sessionStop(session.id);
+      notes = [];
+    } catch (err) {
+      error = String(err);
+    } finally {
+      loading = false;
+    }
+  }
 </script>
 
 <div class="shell">
   <header>
-    <form onsubmit={open}>
-      <button type="button" onclick={pick} disabled={loading}>Choose repository…</button>
-      <input placeholder="Repository path" bind:value={repo} onchange={openOnly} required />
-      <input placeholder="Profile (optional)" bind:value={profile} onchange={openOnly} class="narrow" />
-      <button type="submit" disabled={loading || !view}>{loading ? "Starting…" : "Start"}</button>
-    </form>
-    {#if session}
-      <p class="session">
-        <code>{session.id}</code> · {session.phase} · {session.agent}{session.agent_version
-          ? ` ${session.agent_version}`
-          : ""}{session.agent_pinned ? " (pinned)" : ""} · {session.isolation}
+    <svg class="logo" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"></path></svg>
+    {#if repo}
+      <div class="switcher">
+        <button class="project" aria-haspopup="menu" aria-expanded={switcher} onclick={() => (switcher = !switcher)}>
+          <span class="pname">{name}</span>
+          <span class="ppath mono">{home(dir || repo)}</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+        {#if switcher}
+          <button class="backdrop" aria-label="Close menu" onclick={() => (switcher = false)}></button>
+          <div class="menu" role="menu">
+            <button role="menuitem" onclick={pick}>Open Project…<span class="muted">⌘O</span></button>
+            {#each projects.recent.filter((r) => r.repo !== dir) as r (r.repo)}
+              <button role="menuitem" onclick={() => openPath(r.repo, r.profile ?? "")}>
+                {nameOf(r.repo)}<span class="muted mono">{home(r.repo)}</span>
+              </button>
+            {/each}
+            <hr />
+            <button role="menuitem" onclick={() => closeProject(true)}>Close Project</button>
+          </div>
+        {/if}
+      </div>
+      {#if profiles.length && view}
+        <label class="profile muted">
+          Profile
+          <select bind:value={profile} onchange={openOnly} disabled={loading}>
+            <option value="">None</option>
+            {#each profiles as p}<option value={p}>{p}</option>{/each}
+          </select>
+        </label>
+      {/if}
+    {:else}
+      <span class="brand">fortling</span>
+      <span class="muted small">No project open</span>
+    {/if}
+    <span class="spacer"></span>
+    {#if view}
+      <span class="status">
+        {#if loading && !running}
+          <span class="dot busy"></span>Starting…
+        {:else if running}
+          <span class="dot running"></span>Running
+        {:else}
+          <span class="dot"></span>{session?.phase === "stopped" ? "Stopped" : "Not started"}
+        {/if}
+      </span>
+      {#if running && session}
+        <span class="muted small">
+          {agentLabel}{session.agent_version ? ` ${session.agent_version}` : ""}{session.agent_pinned ? " (pinned)" : ""}{chosen?.stored
+            ? ` · signed in with ${chosen.label.toLowerCase()}`
+            : ""}
+        </span>
+        {#if auth}<button class="linkbtn" onclick={openConnect}>Change sign-in</button>{/if}
         {#if installed && installed !== session.agent_version}
-          <button class="link" onclick={() => start(null)} disabled={loading}>Restart agent to use {installed}</button>
+          <button class="linkbtn" onclick={() => start(null)} disabled={loading}>Restart to use {installed}</button>
         {:else if latest && session.agent_version && latest !== session.agent_version}
-          <button class="link" onclick={update} disabled={updating}>
+          <button class="linkbtn" onclick={update} disabled={updating}>
             {updating ? `Installing ${latest}…` : `Update to ${latest}`}
           </button>
         {/if}
-        {#if auth}
-          · {auth.selected
-            ? `signed in: ${auth.credentials.find((c) => c.id === auth!.selected)?.label}`
-            : "not signed in"}
-          <button class="link" onclick={() => ((credential = auth!.selected ?? auth!.credentials[0].id), (connecting = true))}
-            >Change</button
-          >
-        {/if}
-        {#each notes as n}<span class="note">{n}</span>{/each}
-      </p>
-    {:else if view}
-      <p class="session">
-        Not started · {view.preset} preset{view.profile ? ` · profile ${view.profile}` : ""}
-        {#if auth}
-          · {auth.agent}: {auth.credentials.find((c) => c.id === auth!.selected)?.stored
-            ? `signed in (${auth.credentials.find((c) => c.id === auth!.selected)?.label})`
-            : "not signed in"}
-        {/if}
-      </p>
+        <button class="btn" onclick={stop} disabled={loading}>Stop</button>
+      {:else}
+        <button class="btn primary" onclick={() => start(null)} disabled={loading || sheetOpen}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>
+          {loading ? "Starting…" : "Start"}
+        </button>
+      {/if}
     {/if}
   </header>
 
-  <main>
-    <section class="terminal" aria-label="Agent terminal">
-      {#if init}
-        <div class="approval init" role="dialog" aria-label="Create agent.yaml">
-          <h2>This repository has no agent.yaml</h2>
-          <p>
-            agent.yaml says which agent runs here and what its sandbox may reach. This starter was made from what's in
-            the repository. Review it before creating it; you can change it later in Settings.
-          </p>
-          <label class="agent-choice">
-            Agent
-            <select value={init.agent} onchange={(e) => chooseInitAgent(e.currentTarget.value)} disabled={loading}>
-              {#each init.agents as a}<option value={a.name}>{a.label}</option>{/each}
-            </select>
-          </label>
-          <pre class="yaml">{init.text}</pre>
-          <div class="actions">
-            <button onclick={createSpec} disabled={loading}>Create agent.yaml</button>
-            <button onclick={() => closeProject(false)} disabled={loading}>Don't create (close project)</button>
-          </div>
-        </div>
-      {:else if connecting && auth}
-        {@const chosen = auth.credentials.find((c) => c.id === credential)}
-        <form class="approval" onsubmit={connect} aria-label="Connect {auth.label}">
-          <h2>Connect {auth.label}</h2>
-          <p>
-            Your credential is kept in this computer's keychain and used for every repo that runs {auth.label}. The
-            sandbox only sees a placeholder; the real value is sent only to {(chosen?.hosts ?? auth.hosts).join(", ")}.
-          </p>
-          {#each auth.credentials as c}
-            <label class="choice">
-              <input type="radio" name="credential" value={c.id} bind:group={credential} />
-              {c.label}{c.stored ? " (stored)" : ""}
-            </label>
-          {/each}
-          {#if chosen}
-            <p class="how">{chosen.how}</p>
-            <input
-              type="password"
-              autocomplete="off"
-              placeholder={chosen.stored ? "Leave empty to keep the stored value" : `Paste ${chosen.label}`}
-              bind:value={secret}
-              required={!chosen.stored}
-            />
-          {/if}
-          <div class="actions">
-            <button type="submit" disabled={loading}>{session ? "Save and restart agent" : "Connect and start"}</button>
-            <button type="button" onclick={() => ((connecting = false), (secret = ""))} disabled={loading}>Cancel</button>
-          </div>
-        </form>
-      {:else if approval}
-        <div class="approval" role="dialog" aria-label="Approve access">
-          <h2>
-            {approval.changes.filter((c) => c.direction === "widen").every((c) => c.field.startsWith("agent catalog:"))
-              ? "An agent catalog update asks to send your credential to a new host"
-              : "This agent.yaml asks for more access"}
-          </h2>
-          <p>Review what the sandbox would be allowed to do before starting it.</p>
-          <ul>
-            {#each approval.changes as c}
-              <li class={c.direction}>
-                <span class="badge">{c.direction}</span>
-                <code>{c.field}</code>
-                {c.summary}
-              </li>
-            {/each}
-          </ul>
-          <div class="actions">
-            <button onclick={() => start(approval!.digest)} disabled={loading}>Approve and start</button>
-            <button onclick={() => (approval = null)} disabled={loading}>Cancel</button>
-          </div>
-        </div>
-      {:else if session}
-        {#key session.id}
-          <Terminal session={session.id} />
-        {/key}
-      {:else}
-        <p class="placeholder">
-          {view ? "Click Start to run the agent in its sandbox." : "Open a repository (File › Open Project…) to start its agent."}
-        </p>
-      {/if}
-    </section>
-    <section class="preview" aria-label="Preview">
-      {#if session && !approval}
-        {#key session.id}
-          <Preview session={session.id} />
-        {/key}
-      {:else}
-        <p class="placeholder">Previews of dev servers appear here.</p>
-      {/if}
-    </section>
-  </main>
-
-  <footer aria-label="Session drawer">
-    <div class="tabs" role="tablist">
-      <button role="tab" aria-selected={drawer === "activity"} class:active={drawer === "activity"} onclick={() => (drawer = "activity")}
-        >Activity</button
-      >
-      <button role="tab" aria-selected={drawer === "settings"} class:active={drawer === "settings"} onclick={() => (drawer = "settings")}
-        >Settings</button
-      >
-      <button role="tab" aria-selected={drawer === "spec"} class:active={drawer === "spec"} onclick={() => (drawer = "spec")}
-        >Resolved spec</button
-      >
+  {#if error || notes.length}
+    <div class="banner" role="status">
+      {#if error}<p class="error">{error}</p>{/if}
+      {#each notes as n}<p class="note">{n}</p>{/each}
     </div>
-    {#if error}
-      <p class="error">{error}</p>
-    {/if}
-    {#if drawer === "activity"}
-      {#if session}
-        {#key session.id}
-          <Activity session={session.id} {repo} profile={profile || null} onAllowed={afterSaved} />
-        {/key}
-      {:else}
-        <p class="placeholder">Start a repository's agent to see what it does: commands, file changes, network requests.</p>
-      {/if}
-    {:else if drawer === "settings"}
-      {#if repo && view}
-        {#key repo}
-          <Settings {repo} profile={profile || null} onSaved={afterSaved} />
-        {/key}
-      {:else}
-        <p class="placeholder">Open a repository with an agent.yaml to edit its settings.</p>
-      {/if}
-    {:else if view}
-      {#each view.warnings as w}
-        <p class="warning">{w}</p>
-      {/each}
-      <table>
-        <thead><tr><th>Field</th><th>Value</th><th>Set by</th></tr></thead>
-        <tbody>
-          {#each rows as [ptr, origin]}
-            <tr>
-              <td><code>{ptr}</code></td>
-              <td><code>{valueAt(ptr)}</code></td>
-              <td>
-                {#if origin.history && origin.history.length > 1}
-                  {origin.history.map(([l, op]) => `${layerLabel(l)} ${op}`).join(" → ")}
-                {:else}
-                  {layerLabel(origin.layer)}{origin.op ? ` ${origin.op}` : ""}
-                {/if}
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    {:else}
-      <p class="placeholder">Open a repository with an agent.yaml to see its resolved spec.</p>
-    {/if}
-  </footer>
+  {/if}
+
+  {#if !repo}
+    <Welcome recent={projects.recent} onOpen={pick} onRecent={(r: RecentProject) => openPath(r.repo, r.profile ?? "")} />
+  {:else if page === "settings" && view}
+    <Settings {repo} {name} profile={profile || null} onSaved={afterSaved} onBack={() => (page = "session")} />
+  {:else}
+    <main>
+      <section class="terminal" aria-label="Agent terminal">
+        {#if running && session}
+          {#key session.id}
+            <Terminal session={session.id} />
+          {/key}
+        {:else}
+          <div class="empty">
+            <h2>{loading ? "Starting the sandbox…" : `${agentLabel} runs here`}</h2>
+            <p>
+              {#if loading}
+                The first start builds the image, which takes a minute or two.
+              {:else if session?.phase === "stopped"}
+                The sandbox is stopped. Click Start to run it again.
+              {:else if view}
+                Click Start to create the sandbox and open {agentLabel} in it. The first start builds the image, which
+                takes a minute or two.
+              {:else}
+                This project needs an agent.yaml before its agent can run.
+              {/if}
+            </p>
+          </div>
+        {/if}
+      </section>
+      <section class="preview" aria-label="Preview">
+        {#if running && session && !sheetOpen && !switcher}
+          {#key session.id}
+            <Preview session={session.id} />
+          {/key}
+        {:else}
+          <p class="empty-note">When the agent starts a dev server, its page shows up here.</p>
+        {/if}
+      </section>
+    </main>
+
+    <footer aria-label="Session drawer">
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected={drawer === "activity"} class:active={drawer === "activity"} onclick={() => (drawer = "activity")}>Activity</button>
+        <button role="tab" aria-selected={drawer === "access"} class:active={drawer === "access"} onclick={() => (drawer = "access")}>Access</button>
+        <button role="tab" aria-selected="false" onclick={() => (page = "settings")} disabled={!view}>Settings</button>
+      </div>
+      <div class="drawer">
+        {#if drawer === "activity"}
+          {#if session}
+            {#key session.id}
+              <Activity session={session.id} {repo} profile={profile || null} onAllowed={afterSaved} />
+            {/key}
+          {:else}
+            <p class="muted pad">Start the agent to see what it does: commands, file changes, network requests.</p>
+          {/if}
+        {:else if view}
+          <div class="pad">
+            {#each view.warnings as w}<p class="note">{w}</p>{/each}
+            <AccessSummary value={view.value} variant="cards" {signIn} />
+          </div>
+        {:else}
+          <p class="muted pad">Open a project with an agent.yaml to see what its sandbox may do.</p>
+        {/if}
+      </div>
+    </footer>
+  {/if}
 </div>
+
+{#if init}
+  <InitSheet
+    {init}
+    {name}
+    dir={home(dir || repo)}
+    busy={loading}
+    onAgent={chooseInitAgent}
+    onCreate={createSpec}
+    onDecline={() => closeProject(false)}
+  />
+{:else if connecting && auth}
+  <ConnectSheet
+    {auth}
+    initial={connectInitial}
+    restart={!!session && running}
+    busy={loading}
+    onConnect={connect}
+    onCancel={() => (connecting = false)}
+  />
+{:else if approval}
+  <ApproveSheet
+    changes={approval.changes}
+    {name}
+    busy={loading}
+    onApprove={() => start(approval!.digest)}
+    onCancel={() => (approval = null)}
+  />
+{/if}
 
 <style>
   .shell {
-    display: grid;
-    grid-template-rows: auto 1fr 35%;
+    display: flex;
+    flex-direction: column;
     height: 100vh;
   }
   header {
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
-  }
-  .session {
-    margin: 6px 0 0;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  button.link {
-    margin-left: 8px;
-    font-size: 12px;
-    padding: 1px 6px;
-  }
-  .note {
-    margin-left: 10px;
-    color: var(--warn);
-  }
-  .approval {
-    padding: 16px;
-    color: var(--term-fg);
-  }
-  .init {
-    height: 100%;
-    box-sizing: border-box;
+    height: 56px;
+    flex: none;
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
   }
-  .agent-choice {
-    margin-bottom: 8px;
+  .logo {
+    flex: none;
   }
-  .yaml {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    margin: 0 0 10px;
-    padding: 8px;
-    font-size: 12px;
-    border: 1px solid var(--border);
-  }
-  .approval h2 {
-    margin: 0 0 4px;
+  .brand {
+    font-weight: 600;
     font-size: 15px;
   }
-  .approval ul {
-    list-style: none;
-    padding: 0;
+  .small {
+    font-size: 13px;
   }
-  .approval li {
-    padding: 4px 0;
-  }
-  .choice {
-    display: block;
-    padding: 2px 0;
-  }
-  .how {
-    font-size: 12px;
-    opacity: 0.8;
-  }
-  .approval input[type="password"] {
-    width: 100%;
-    margin-bottom: 8px;
-  }
-  .badge {
-    display: inline-block;
-    min-width: 62px;
-    font-size: 11px;
-    text-transform: uppercase;
-    opacity: 0.8;
-  }
-  .approval li.widen .badge {
-    color: #ffd60a;
-  }
-  .actions {
-    display: flex;
-    gap: 8px;
-  }
-  form {
-    display: flex;
-    gap: 8px;
-  }
-  input {
+  .spacer {
     flex: 1;
   }
-  .narrow {
-    flex: 0 0 180px;
+  .switcher {
+    position: relative;
+    min-width: 0;
   }
-  main {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    min-height: 0;
+  .project {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 40px;
+    max-width: 480px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    cursor: pointer;
   }
-  .terminal {
-    background: var(--term-bg);
-    color: var(--term-fg);
-    border-right: 1px solid var(--border);
-    padding: 0;
+  .project:hover {
+    background: var(--sunken);
+  }
+  .pname {
+    font-weight: 600;
+    font-size: 15px;
+  }
+  .ppath {
+    font-size: 12px;
+    color: var(--muted);
     overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .terminal .placeholder {
-    padding: 12px;
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    border: 0;
+    background: transparent;
   }
-  section,
-  footer {
-    padding: 12px;
-    overflow: auto;
-  }
-  section.preview {
-    padding: 0;
-    overflow: hidden;
-  }
-  footer {
-    border-top: 1px solid var(--border);
+  .menu {
+    position: absolute;
+    top: 44px;
+    left: 0;
+    z-index: 20;
+    min-width: 300px;
+    padding: 6px;
     display: flex;
     flex-direction: column;
-    min-height: 0;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
   }
-  footer > :global(.activity),
-  footer > :global(.settings) {
+  .menu button {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 9px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+  }
+  .menu button:hover {
+    background: var(--sunken);
+  }
+  .menu .mono {
+    font-size: 12px;
+  }
+  .menu hr {
+    width: 100%;
+    margin: 4px 0;
+    border: 0;
+    border-top: 1px solid var(--border-soft);
+  }
+  .profile {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+  }
+  .profile select {
+    min-height: 32px;
+    color: var(--fg);
+  }
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .banner {
+    flex: none;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 13px;
+  }
+  .banner p {
+    margin: 0;
+  }
+  .note {
+    color: var(--warn);
+    margin: 0 0 4px;
+  }
+  main {
     flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .terminal {
+    flex: 1 1 50%;
+    min-width: 0;
+    background: var(--term-bg);
+    color: var(--term-fg);
+    overflow: hidden;
+  }
+  .empty {
+    height: 100%;
+    max-width: 420px;
+    margin: 0 auto;
+    padding: 32px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 10px;
+  }
+  .empty h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: #f2f3ee;
+  }
+  .empty p {
+    margin: 0;
+    line-height: 1.55;
+    color: var(--term-muted);
+  }
+  .preview {
+    flex: 1 1 50%;
+    min-width: 0;
+    border-left: 1px solid var(--border);
+    background: var(--sunken);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .empty-note {
+    margin: auto;
+    max-width: 320px;
+    padding: 32px;
+    text-align: center;
+    line-height: 1.55;
+    color: var(--muted);
+  }
+  footer {
+    height: 260px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
   }
   .tabs {
     display: flex;
     gap: 4px;
-    margin-bottom: 6px;
+    padding: 4px 12px 0;
+    border-bottom: 1px solid var(--border-soft);
   }
   .tabs button {
-    font-size: 12px;
-    padding: 1px 8px;
+    padding: 10px 12px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    font-size: 13px;
+    color: var(--muted);
+    cursor: pointer;
   }
   .tabs button.active {
     font-weight: 600;
+    color: var(--fg);
+    border-bottom-color: var(--accent);
   }
-  .placeholder {
-    color: var(--muted);
+  .drawer {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
   }
-  .terminal .placeholder {
-    color: inherit;
-    opacity: 0.6;
-  }
-  .error {
-    color: var(--danger);
-    white-space: pre-wrap;
-  }
-  .warning {
-    color: var(--warn);
-    margin: 0 0 4px;
-  }
-  table {
-    border-collapse: collapse;
-    width: 100%;
-    font-size: 12px;
-  }
-  th,
-  td {
-    text-align: left;
-    padding: 3px 8px;
-    border-bottom: 1px solid var(--border);
-  }
-  th {
-    color: var(--muted);
-    font-weight: 500;
+  .pad {
+    padding: 16px 20px;
+    margin: 0;
   }
 </style>

@@ -3,6 +3,7 @@
 // host call behind this interface.
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 export type Layer =
@@ -49,6 +50,8 @@ export interface Change {
 
 export interface SessionStatus {
   id: string;
+  spec_path: string;
+  profile: string | null;
   phase: "running" | "stopped" | "expired" | "missing" | "unknown";
   image: string;
   agent: string;
@@ -164,11 +167,19 @@ export interface InitPreview {
   agent: string;
   agents: { name: string; label: string }[];
   text: string;
+  /** The starter resolved (preset and sign-in included), for the summary. */
+  resolved: ResolvedView;
 }
 
-export interface LastProject {
+export interface RecentProject {
   repo: string;
   profile: string | null;
+}
+
+/** Recently opened projects, newest first; `reopen`: open the newest at launch. */
+export interface Projects {
+  reopen: boolean;
+  recent: RecentProject[];
 }
 
 /** App menu items the UI acts on. */
@@ -180,11 +191,19 @@ export interface Backend {
   initPreview(repo: string, agent: string | null): Promise<InitPreview>;
   /** Write that agent.yaml, if it is still what `text` shows and none exists yet. */
   initSave(repo: string, agent: string, text: string): Promise<void>;
-  /** The project to open at launch: the last one opened with an agent.yaml. */
-  lastProject(): Promise<LastProject | null>;
-  setLastProject(repo: string | null, profile: string | null): Promise<void>;
+  projects(): Promise<Projects>;
+  /** A project opened with a valid agent.yaml: newest recent, reopened at launch. */
+  projectOpened(repo: string, profile: string | null): Promise<void>;
+  /** The project was closed: start empty next launch; `forget` drops it from the recent list. */
+  projectClosed(forget: string | null): Promise<void>;
+  /** Every session the daemon knows. */
+  sessionsList(): Promise<SessionStatus[]>;
+  /** Stop a session's sandbox; Start runs it again. */
+  sessionStop(session: string): Promise<SessionStatus>;
   /** Calls `f` for each app menu action; returns an unsubscribe function. */
   onMenu(f: (action: MenuAction) => void): Promise<() => void>;
+  /** Calls `f` with the path of anything dropped on the window. */
+  onDrop(f: (path: string) => void): Promise<() => void>;
   resolveSpec(repo: string, profile: string | null): Promise<ResolvedView>;
   /** Native folder picker; null if cancelled. */
   pickRepo(): Promise<string | null>;
@@ -227,9 +246,16 @@ const tauriBackend: Backend = {
   repoCheck: (repo) => invoke<RepoCheck>("repo_check", { repo }),
   initPreview: (repo, agent) => invoke<InitPreview>("init_preview", { repo, agent }),
   initSave: (repo, agent, text) => invoke("init_save", { repo, agent, text }),
-  lastProject: () => invoke<LastProject | null>("last_project_get"),
-  setLastProject: (repo, profile) => invoke("last_project_set", { repo, profile }),
+  projects: () => invoke<Projects>("projects_get"),
+  projectOpened: (repo, profile) => invoke("project_opened", { repo, profile }),
+  projectClosed: (forget) => invoke("project_closed", { forget }),
+  sessionsList: () => invoke<SessionStatus[]>("sessions_list"),
+  sessionStop: (session) => invoke<SessionStatus>("session_stop", { session }),
   onMenu: (f) => listen<MenuAction>("menu", (e) => f(e.payload)),
+  onDrop: (f) =>
+    getCurrentWebview().onDragDropEvent((e) => {
+      if (e.payload.type === "drop" && e.payload.paths.length > 0) f(e.payload.paths[0]);
+    }),
   resolveSpec: (repo, profile) => invoke<ResolvedView>("resolve_spec", { repo, profile }),
   pickRepo: async () => {
     const picked = await openDialog({ directory: true, multiple: false, title: "Choose a repository" });
@@ -272,9 +298,13 @@ const unavailable: Backend = {
   repoCheck: noBackend,
   initPreview: noBackend,
   initSave: noBackend,
-  lastProject: async () => null,
-  setLastProject: async () => {},
+  projects: async () => ({ reopen: false, recent: [] }),
+  projectOpened: async () => {},
+  projectClosed: async () => {},
+  sessionsList: noBackend,
+  sessionStop: noBackend,
   onMenu: async () => () => {},
+  onDrop: async () => () => {},
   resolveSpec: noBackend,
   pickRepo: noBackend,
   openRepo: noBackend,

@@ -1,9 +1,10 @@
 <script lang="ts">
-  // Settings (M7): a form generated from agent.yaml's JSON Schema, for the base
-  // file or one profile. Each field shows what the resolved spec has and which
-  // layer set it. Saving shows the agent.yaml diff first; the write keeps the
-  // file's comments and happens only if the file is unchanged since.
-  import { backend, layerLabel, type DiffLine, type FieldOrigin, type SettingsView } from "./backend";
+  // Settings (M7), as a full view: a form generated from agent.yaml's JSON
+  // Schema, for the base file or one profile, one section at a time. Each field
+  // shows what the resolved spec has and which layer set it. Saving shows the
+  // agent.yaml diff first; the write keeps the file's comments and happens only
+  // if the file is unchanged since.
+  import { backend, type DiffLine, type FieldOrigin, type Layer, type SettingsView } from "./backend";
   import {
     buildFields,
     collectChanges,
@@ -15,7 +16,13 @@
     type Json,
   } from "./settingsForm";
 
-  let { repo, profile, onSaved }: { repo: string; profile: string | null; onSaved: () => void } = $props();
+  let {
+    repo,
+    name,
+    profile,
+    onSaved,
+    onBack,
+  }: { repo: string; name: string; profile: string | null; onSaved: () => void; onBack: () => void } = $props();
 
   let view = $state<SettingsView | null>(null);
   let error = $state<string | null>(null);
@@ -26,8 +33,22 @@
   let removed = $state<Set<string>>(new Set());
   let extra = $state<Record<string, string[]>>({});
   let newNames = $state<Record<string, string>>({});
+  let newItems = $state<Record<string, string>>({});
   let review = $state<{ changes: FieldChange[]; diff: DiffLine[] } | null>(null);
   let saving = $state(false);
+  /** The section shown: a top-level field's key, "general" or "resolved". */
+  let section = $state("network");
+
+  // Top-level agent.yaml keys, as the sections are called.
+  const titles: Record<string, string> = {
+    agent: "Agent",
+    runtime: "Machine",
+    workspace: "Files",
+    network: "Network",
+    secrets: "Secrets",
+    preview: "Previews",
+  };
+  const order = ["agent", "network", "workspace", "secrets", "runtime", "preview"];
 
   async function load() {
     try {
@@ -56,11 +77,32 @@
   let profiles = $derived(
     Object.keys(((view?.file?.profiles as Record<string, unknown> | undefined) ?? {}) as object),
   );
-  let fields = $derived(
-    view?.file ? buildFields(view.schema, view.file as Json, scope, extra) : [],
-  );
+  let fields = $derived(view?.file ? buildFields(view.schema, view.file as Json, scope, extra) : []);
   let pending = $derived(collectChanges(fields, drafts, removed));
   let scopeRemoved = $derived(scope !== null && removed.has(keyOf(["profiles", scope])));
+  let sections = $derived(
+    fields
+      .filter((f) => f.kind === "group" || f.kind === "dict")
+      .sort((a, b) => rank(a) - rank(b)),
+  );
+  let general = $derived(fields.filter((f) => f.kind !== "group" && f.kind !== "dict"));
+  let current = $derived(sections.find((f) => topKey(f) === section) ?? null);
+  let count = $derived(changesToSend().length);
+
+  function topKey(f: Field): string {
+    return f.path[scope === null ? 0 : 2];
+  }
+  function rank(f: Field): number {
+    const i = order.indexOf(topKey(f));
+    return i < 0 ? order.length : i;
+  }
+  function title(key: string): string {
+    return titles[key] ?? key.charAt(0).toUpperCase() + key.slice(1);
+  }
+
+  function choices(f: Field): string[] {
+    return f.kind === "bool" ? ["true", "false"] : (f.options ?? []);
+  }
 
   function draft(f: Field): Draft {
     return drafts[f.key] ?? initialDraft(f);
@@ -96,19 +138,51 @@
       const sub = Object.keys(r.origins).find((p) => p.startsWith(f.ptr + "/"));
       origin = sub ? r.origins[sub] : undefined;
     }
-    const value = typeof v === "string" ? v : JSON.stringify(v);
+    const value = typeof v === "string" ? v : Array.isArray(v) ? v.join(", ") : JSON.stringify(v);
     return { value, origin };
+  }
+  function layerName(l: Layer): string {
+    switch (l.kind) {
+      case "preset":
+        return `the preset (${l.name})`;
+      case "file":
+        return "agent.yaml";
+      case "profile":
+        return `profile ${l.name}`;
+      case "user":
+        return "your sign-in";
+      default:
+        return "the default";
+    }
   }
   function originText(o: FieldOrigin | undefined): string {
     if (!o) return "";
-    if (o.history && o.history.length > 1) return o.history.map(([l, op]) => `${layerLabel(l)} ${op}`).join(" → ");
-    return layerLabel(o.layer) + (o.op && o.op !== "replace" ? ` ${o.op}` : "");
+    if (o.history && o.history.length > 1) return o.history.map(([l, op]) => `${layerName(l)} ${op}`).join(" → ");
+    return layerName(o.layer) + (o.op && o.op !== "replace" ? ` (${o.op})` : "");
+  }
+
+  // Lists are edited as rows; the draft keeps them one per line.
+  function items(f: Field): string[] {
+    const d = draft(f);
+    return d.unset ? [] : d.text.split("\n").filter((s) => s.trim() !== "");
+  }
+  function removeItem(f: Field, i: number) {
+    const next = items(f).filter((_, j) => j !== i);
+    if (next.length === 0 && initialDraft(f).unset) usePreset(f);
+    else edit(f, next.join("\n"));
+  }
+  function addItem(f: Field, e?: SubmitEvent) {
+    e?.preventDefault();
+    const v = (newItems[f.key] ?? "").trim();
+    if (!v) return;
+    edit(f, [...items(f), v].join("\n"));
+    newItems[f.key] = "";
   }
 
   function addEntry(f: Field) {
-    const name = (newNames[f.key] ?? "").trim();
-    if (!name) return;
-    extra[f.key] = [...(extra[f.key] ?? []), name];
+    const n = (newNames[f.key] ?? "").trim();
+    if (!n) return;
+    extra[f.key] = [...(extra[f.key] ?? []), n];
     newNames[f.key] = "";
   }
   function toggleRemove(key: string) {
@@ -119,16 +193,21 @@
     review = null;
   }
 
+  function submitProfile(e: SubmitEvent) {
+    e.preventDefault();
+    addProfile();
+  }
+
   function addProfile() {
-    const name = newProfile.trim();
-    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) {
+    const n = newProfile.trim();
+    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(n)) {
       error = "Profile names are lowercase letters, digits and dashes.";
       return;
     }
     newProfile = "";
     error = null;
     reset();
-    scope = name;
+    scope = n;
   }
 
   function changesToSend(): FieldChange[] {
@@ -163,38 +242,71 @@
       saving = false;
     }
   }
+
+  // The resolved spec's leaves, for the "Resolved spec" section.
+  let rows = $derived(
+    view?.resolved
+      ? Object.entries(view.resolved.origins)
+          .filter(([ptr]) => !/\/\d+$/.test(ptr))
+          .sort(([a], [b]) => a.localeCompare(b))
+      : [],
+  );
+  function resolvedAt(ptr: string): string {
+    let v: unknown = view?.resolved?.value;
+    for (const seg of ptr.split("/").slice(1)) {
+      v = (v as Record<string, unknown> | undefined)?.[seg.replaceAll("~1", "/").replaceAll("~0", "~")];
+    }
+    return typeof v === "string" ? v : JSON.stringify(v);
+  }
 </script>
 
 {#snippet leaf(f: Field)}
   {@const d = draft(f)}
   {@const r = resolved(f)}
   <div class="field" class:changed={changed(f)}>
-    <label for={f.key} title={f.description}>{f.label}</label>
+    <div class="label">
+      <label for={f.key}>{f.label}{changed(f) ? " •" : ""}</label>
+      {#if f.description}<span class="desc">{f.description}</span>{/if}
+    </div>
     <div class="input">
-      {#if f.kind === "enum"}
+      {#if f.kind === "list"}
+        <ul class="rows">
+          {#each items(f) as item, i}
+            <li>
+              <span class="mono">{item}</span>
+              <button class="iconbtn" aria-label="Remove {item}" onclick={() => removeItem(f, i)}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+              </button>
+            </li>
+          {/each}
+          <li class="add-row">
+            <form onsubmit={(e) => addItem(f, e)}>
+              <label class="visually-hidden" for="{f.key}-new">Add to {f.label}</label>
+              <input id="{f.key}-new" class="mono" placeholder={f.examples?.[0] ? `e.g. ${f.examples[0]}` : "Add"} bind:value={newItems[f.key]} />
+              <button class="btn small" type="submit">Add</button>
+            </form>
+          </li>
+        </ul>
+      {:else if f.kind === "enum" || f.kind === "bool"}
         <select id={f.key} value={d.unset ? "" : d.text} onchange={(e) => (e.currentTarget.value === "" ? usePreset(f) : edit(f, e.currentTarget.value))}>
-          <option value="">{r ? `preset: ${r.value}` : "not set"}</option>
-          {#each f.options ?? [] as o}
+          <option value="">{r ? `Follow ${originText(r.origin) || "the preset"}: ${r.value}` : "Not set"}</option>
+          {#each choices(f) as o}
             <option value={o}>{o}</option>
           {/each}
         </select>
-      {:else if f.kind === "bool"}
-        <select id={f.key} value={d.unset ? "" : d.text} onchange={(e) => (e.currentTarget.value === "" ? usePreset(f) : edit(f, e.currentTarget.value))}>
-          <option value="">{r ? `preset: ${r.value}` : "not set"}</option>
-          <option value="true">true</option>
-          <option value="false">false</option>
-        </select>
-      {:else if f.kind === "list" || f.kind === "map"}
+      {:else if f.kind === "map"}
         <textarea
           id={f.key}
+          class="mono"
           rows={Math.min(6, Math.max(2, d.text.split("\n").length + 1))}
-          placeholder={d.unset ? (r ? (f.kind === "map" ? "" : r.value) : f.kind === "map" ? "NAME=value, one per line" : "one per line") : ""}
+          placeholder="NAME=value, one per line"
           value={d.text}
           oninput={(e) => edit(f, e.currentTarget.value)}
         ></textarea>
       {:else}
         <input
           id={f.key}
+          class="mono"
           list={f.examples ? `${f.key}-examples` : undefined}
           placeholder={d.unset && r ? r.value : ""}
           value={d.text}
@@ -202,51 +314,47 @@
         />
         {#if f.examples}
           <datalist id={`${f.key}-examples`}>
-            {#each f.examples as x}
-              <option value={x}></option>
-            {/each}
+            {#each f.examples as x}<option value={x}></option>{/each}
           </datalist>
         {/if}
       {/if}
-      {#if pending.errors[f.key]}
-        <span class="bad">expected {pending.errors[f.key]}</span>
-      {/if}
-    </div>
-    <div class="origin">
-      {#if d.unset}
-        {#if r}<span title="Not set in agent.yaml: this is what the earlier layers give">{originText(r.origin) || "default"}</span>{/if}
-      {:else}
-        <span>{changed(f) ? "edited" : originText(r?.origin) || "this file"}</span>
-        <button class="link" title="Remove from agent.yaml, so the preset decides" onclick={() => usePreset(f)}>use preset</button>
-      {/if}
+      {#if pending.errors[f.key]}<span class="error small">Expected {pending.errors[f.key]}</span>{/if}
+      <span class="origin">
+        {#if d.unset}
+          {#if r}Following {originText(r.origin) || "the default"}{f.kind === "list" && r.value ? `: ${r.value}` : ""}{/if}
+        {:else}
+          {changed(f) ? "Edited, not saved" : `Set in ${originText(r?.origin) || "agent.yaml"}`}
+          · <button class="linkbtn" onclick={() => usePreset(f)}>Use the preset</button>
+        {/if}
+      </span>
     </div>
   </div>
 {/snippet}
 
-{#snippet node(f: Field)}
+{#snippet node(f: Field, top: boolean)}
   {#if f.kind === "group"}
-    <fieldset class:removed={removed.has(f.key)}>
-      <legend>
-        {f.label}
-        {#if f.removable}
-          <button class="link" onclick={() => toggleRemove(f.key)}>{removed.has(f.key) ? "keep" : "remove"}</button>
+    {#if top}
+      {#each f.children ?? [] as c (c.key)}{@render node(c, false)}{/each}
+    {:else}
+      <fieldset class:removed={removed.has(f.key)}>
+        <legend>
+          {f.label}
+          {#if f.removable}
+            <button class="linkbtn" onclick={() => toggleRemove(f.key)}>{removed.has(f.key) ? "Keep" : "Remove"}</button>
+          {/if}
+        </legend>
+        {#if !removed.has(f.key)}
+          {#each f.children ?? [] as c (c.key)}{@render node(c, false)}{/each}
         {/if}
-      </legend>
-      {#if !removed.has(f.key)}
-        {#each f.children ?? [] as c (c.key)}
-          {@render node(c)}
-        {/each}
-      {/if}
-    </fieldset>
+      </fieldset>
+    {/if}
   {:else if f.kind === "dict"}
     <fieldset>
-      <legend title={f.description}>{f.label}</legend>
-      {#each f.children ?? [] as c (c.key)}
-        {@render node(c)}
-      {/each}
+      {#if !top}<legend>{f.label}</legend>{/if}
+      {#each f.children ?? [] as c (c.key)}{@render node(c, false)}{/each}
       <div class="add">
-        <input placeholder="NEW_NAME" bind:value={newNames[f.key]} />
-        <button onclick={() => addEntry(f)}>Add</button>
+        <input class="mono" placeholder="NEW_NAME" bind:value={newNames[f.key]} />
+        <button class="btn small" onclick={() => addEntry(f)}>Add</button>
       </div>
     </fieldset>
   {:else}
@@ -255,8 +363,14 @@
 {/snippet}
 
 <div class="settings">
-  <div class="bar">
-    <label>
+  <div class="top">
+    <button class="btn quiet back" onclick={onBack}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>
+      {name}
+    </button>
+    <h1>Settings</h1>
+    <span class="spacer"></span>
+    <label class="scope muted">
       Editing
       <select
         value={scope ?? ""}
@@ -265,144 +379,323 @@
           scope = e.currentTarget.value === "" ? null : e.currentTarget.value;
         }}
       >
-        <option value="">agent.yaml (base)</option>
-        {#each profiles as p}
-          <option value={p}>profile {p}</option>
-        {/each}
-        {#if scope !== null && !profiles.includes(scope)}
-          <option value={scope}>profile {scope} (new)</option>
-        {/if}
+        <option value="">agent.yaml (all profiles)</option>
+        {#each profiles as p}<option value={p}>Profile: {p}</option>{/each}
+        {#if scope !== null && !profiles.includes(scope)}<option value={scope}>Profile: {scope} (new)</option>{/if}
       </select>
     </label>
-    <input class="small" placeholder="new profile" bind:value={newProfile} onkeydown={(e) => e.key === "Enter" && addProfile()} />
+    <form class="newprofile" onsubmit={submitProfile}>
+      <label class="visually-hidden" for="new-profile">New profile name</label>
+      <input id="new-profile" placeholder="New profile" bind:value={newProfile} />
+    </form>
     {#if scope !== null && profiles.includes(scope)}
-      <button class="link" onclick={() => toggleRemove(keyOf(["profiles", scope!]))}>
-        {scopeRemoved ? "keep this profile" : "remove this profile"}
+      <button class="linkbtn" onclick={() => toggleRemove(keyOf(["profiles", scope!]))}>
+        {scopeRemoved ? "Keep this profile" : "Remove this profile"}
       </button>
     {/if}
-    <span class="spacer"></span>
-    {#if view?.resolved}
-      <span class="muted">preset {view.resolved.preset}{view.resolved.profile ? `, profile ${view.resolved.profile}` : ""}</span>
-    {/if}
-    <button disabled={!view?.file || (changesToSend().length === 0) || Object.keys(pending.errors).length > 0} onclick={showReview}>
-      Review {changesToSend().length || ""} change{changesToSend().length === 1 ? "" : "s"}
-    </button>
-    <button class="link" disabled={Object.keys(drafts).length === 0 && removed.size === 0} onclick={reset}>Discard</button>
   </div>
 
-  {#if error}
-    <p class="error">{error}</p>
-  {/if}
-
-  {#if review}
-    <div class="review" role="dialog" aria-label="Changes to agent.yaml">
-      <p>agent.yaml will change like this:</p>
-      <pre class="diff">{#each review.diff as l}<span class:plus={l.op === "+"} class:minus={l.op === "-"} class:gap={l.op === "…"}>{l.op === "…" ? "…" : `${l.op} ${l.text}`}
-</span>{/each}</pre>
-      <p class="muted">Changes that widen access ask for approval at the next Start.</p>
-      <button disabled={saving} onclick={save}>{saving ? "Saving…" : "Save"}</button>
-      <button class="link" onclick={() => (review = null)}>Back</button>
-    </div>
-  {:else if scopeRemoved}
-    <p class="muted">Profile {scope} will be removed from agent.yaml.</p>
-  {:else}
-    <div class="form">
-      {#each fields as f (f.key)}
-        {@render node(f)}
+  <div class="body">
+    <nav aria-label="Sections">
+      {#if general.length}
+        <button class:on={section === "general"} aria-current={section === "general" ? "page" : undefined} onclick={() => (section = "general")}>General</button>
+      {/if}
+      {#each sections as f (f.key)}
+        <button class:on={section === topKey(f)} aria-current={section === topKey(f) ? "page" : undefined} onclick={() => (section = topKey(f))}>{title(topKey(f))}</button>
       {/each}
-    </div>
-  {/if}
+      <span class="spacer"></span>
+      <button class:on={section === "resolved"} onclick={() => (section = "resolved")}>Resolved spec</button>
+    </nav>
+
+    <main>
+      {#if error}<p class="error">{error}</p>{/if}
+      {#if scopeRemoved}
+        <p class="muted">Profile {scope} will be removed from agent.yaml.</p>
+      {:else if section === "resolved"}
+        <h2>Resolved spec</h2>
+        <p class="lede">Every value the sandbox gets{view?.resolved ? `, with preset ${view.resolved.preset}` : ""}, and which layer set it.</p>
+        {#each view?.resolved?.warnings ?? [] as w}<p class="warn">{w}</p>{/each}
+        <table>
+          <thead><tr><th>Field</th><th>Value</th><th>Set by</th></tr></thead>
+          <tbody>
+            {#each rows as [ptr, origin]}
+              <tr><td><code>{ptr}</code></td><td><code>{resolvedAt(ptr)}</code></td><td>{originText(origin)}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else if section === "general"}
+        <h2>General</h2>
+        {#each general as f (f.key)}{@render leaf(f)}{/each}
+      {:else if current}
+        <h2>{title(section)}</h2>
+        {#if current.description}<p class="lede">{current.description}</p>{/if}
+        <div class="fields">{@render node(current, true)}</div>
+      {:else if view?.file}
+        <p class="muted">Choose a section.</p>
+      {/if}
+    </main>
+  </div>
+
+  <div class="savebar">
+    <span class="muted">
+      {count
+        ? `${count} unsaved change${count === 1 ? "" : "s"}. Applies at the next Start; more access asks for your approval first.`
+        : "No unsaved changes."}
+    </span>
+    <button class="btn large" disabled={count === 0 && Object.keys(drafts).length === 0} onclick={reset}>Discard</button>
+    <button class="btn large primary" disabled={!view?.file || count === 0 || Object.keys(pending.errors).length > 0} onclick={showReview}>
+      Review and save
+    </button>
+  </div>
 </div>
+
+{#if review}
+  <div class="scrim">
+    <div class="sheet diffsheet" role="dialog" aria-modal="true" aria-labelledby="diff-title">
+      <div class="sheet-head">
+        <h1 id="diff-title">Save agent.yaml</h1>
+        <p>The file will change like this. Its comments and layout are kept.</p>
+      </div>
+      <div class="sheet-body">
+        <pre class="diff">{#each review.diff as l}<span class:plus={l.op === "+"} class:minus={l.op === "-"} class:gap={l.op === "…"}>{l.op === "…" ? "…" : `${l.op} ${l.text}`}
+</span>{/each}</pre>
+      </div>
+      <div class="sheet-foot">
+        <button class="btn large" onclick={() => (review = null)} disabled={saving}>Back</button>
+        <button class="btn large primary" onclick={save} disabled={saving}>{saving ? "Saving…" : "Save"}</button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <style>
   .settings {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    min-height: 0;
-    flex: 1;
-    font-size: 12px;
   }
-  .bar {
+  .top {
+    flex: none;
     display: flex;
-    gap: 6px;
     align-items: center;
-    margin-bottom: 6px;
+    gap: 12px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-wrap: wrap;
+  }
+  .back {
+    padding: 0 10px;
+    color: var(--accent);
+  }
+  .top h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
   }
   .spacer {
     flex: 1;
   }
-  .muted {
+  .scope {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .scope select {
+    color: var(--fg);
+  }
+  .newprofile input {
+    width: 140px;
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  nav {
+    flex: 0 0 200px;
+    padding: 16px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+  }
+  nav button {
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+  }
+  nav button:hover {
+    background: var(--sunken);
+  }
+  nav button.on {
+    font-weight: 600;
+    color: var(--accent-hover);
+    background: var(--accent-soft);
+  }
+  main {
+    flex: 1;
+    min-width: 0;
+    overflow: auto;
+    padding: 28px 40px;
+  }
+  main h2 {
+    margin: 0 0 6px;
+    font-size: 22px;
+    font-weight: 600;
+  }
+  main .lede {
+    max-width: 720px;
+    margin-bottom: 20px;
+  }
+  .fields {
+    max-width: 760px;
+  }
+  .field {
+    display: grid;
+    grid-template-columns: minmax(140px, 220px) minmax(0, 1fr);
+    gap: 20px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--border-soft);
+    max-width: 760px;
+  }
+  .label {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .label label {
+    font-weight: 500;
+  }
+  .field.changed .label label {
+    color: var(--accent);
+  }
+  .desc {
+    font-size: 12.5px;
+    line-height: 1.4;
     color: var(--muted);
   }
-  input.small {
-    width: 9em;
+  .input {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
   }
-  .form {
-    overflow: auto;
-    min-height: 0;
+  .origin {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .origin .linkbtn {
+    font-size: 12px;
+  }
+  .rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    overflow: hidden;
+  }
+  .rows li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 8px 6px 14px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .rows li .mono {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .rows .add-row {
+    border-bottom: 0;
+    padding: 8px;
+  }
+  .add-row form {
+    flex: 1;
+    display: flex;
+    gap: 8px;
+  }
+  .add-row input {
+    flex: 1;
   }
   fieldset {
+    margin: 12px 0;
+    padding: 4px 16px 8px;
     border: 1px solid var(--border);
-    margin: 0 0 6px;
-    padding: 4px 8px;
+    border-radius: 10px;
   }
   fieldset.removed {
     opacity: 0.5;
   }
   legend {
+    padding: 0 6px;
     font-weight: 600;
-  }
-  .field {
-    display: grid;
-    grid-template-columns: 11em minmax(12em, 1fr) 14em;
-    gap: 6px;
-    align-items: start;
-    padding: 2px 0;
-  }
-  .field.changed label {
-    font-weight: 600;
-  }
-  .field.changed label::after {
-    content: " •";
-  }
-  .input {
-    display: flex;
-    flex-direction: column;
-  }
-  .input input,
-  .input select,
-  .input textarea {
-    font: inherit;
-    font-family: var(--mono, monospace);
-  }
-  .origin {
-    color: var(--muted);
-  }
-  .bad,
-  .error {
-    color: var(--danger);
-    white-space: pre-wrap;
   }
   .add {
     display: flex;
-    gap: 4px;
-    margin-top: 4px;
+    gap: 8px;
+    margin-top: 10px;
   }
-  button.link {
-    font-size: 11px;
-    padding: 0 6px;
+  .small {
+    font-size: 12px;
   }
-  .review {
-    overflow: auto;
+  .warn {
+    color: var(--warn);
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 12.5px;
+  }
+  th,
+  td {
+    text-align: left;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border-soft);
+    vertical-align: top;
+  }
+  th {
+    color: var(--muted);
+    font-weight: 500;
+  }
+  td code {
+    overflow-wrap: anywhere;
+  }
+  .savebar {
+    flex: none;
+    height: 64px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 24px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .savebar .muted {
+    flex: 1;
+    font-size: 13px;
+  }
+  .diffsheet {
+    max-width: 760px;
   }
   .diff {
-    font-family: var(--mono, monospace);
-    background: var(--surface, transparent);
-    padding: 6px;
-    margin: 4px 0;
+    margin: 0;
+    padding: 10px;
+    border-radius: 8px;
+    background: var(--sunken);
+    overflow: auto;
   }
   .diff .plus {
-    color: var(--ok, green);
+    color: var(--ok);
   }
   .diff .minus {
     color: var(--danger);

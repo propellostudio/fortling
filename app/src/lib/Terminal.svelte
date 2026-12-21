@@ -113,7 +113,7 @@
       allowProposedApi: false,
       // Links printed by the sandbox (OSC 8 or plain URLs) do nothing on click.
       linkHandler: { activate: () => {} },
-      theme: { background: "#141414", foreground: "#e6e6e6" },
+      theme: { background: "#121417", foreground: "#d7dad0", cursor: "#d7dad0" },
     });
     fit = new FitAddon();
     term.loadAddon(fit);
@@ -194,15 +194,19 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 4px 8px;
+    padding: 6px 12px;
     font-size: 12px;
     color: var(--term-fg);
     border-bottom: 1px solid #2a2a2a;
   }
   .bar button {
-    padding: 1px 8px;
+    height: 26px;
+    padding: 0 10px;
     font-size: 12px;
-    border-color: #444;
+    border: 1px solid #444;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
   }
   .dot {
     width: 8px;

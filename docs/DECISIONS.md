@@ -999,9 +999,9 @@ shown and no agent.yaml exists yet (`create_new`).
 
 At launch the app opens (D59: opens, does not start) the last project that
 opened with a valid agent.yaml, with its profile. It is kept in
-`last-project.json` in the app's config folder, not in the daemon: it is a
-window preference, not repo or session state. If that folder or its agent.yaml
-is gone, the app starts empty and forgets it. File › Open Project… (Cmd/Ctrl+O)
+`projects.json` in the app's config folder (with the recent list, D65), not in
+the daemon: it is a window preference, not repo or session state. If that
+folder or its agent.yaml is gone, the app starts empty and forgets it. File › Open Project… (Cmd/Ctrl+O)
 and Close Project are added to Tauri's default menu, so Edit (copy, paste) and
 Window keep working. Closing a project detaches, as closing the window does: an
 agent that was started keeps running in the daemon. Close Project also forgets
@@ -1018,3 +1018,20 @@ the docs, this log included. The schema `$id` and app identifier still use a
 placeholder domain (ROADMAP, Project URL).
 
 There is no automatic migration from `agentd`: nothing was released under that name.
+
+## D65. App layout: terminal and preview side by side; sign-in and approvals are sheets
+
+The window has a header with a project switcher, status and
+Start/Stop; the agent terminal and the preview side by side; a drawer with
+Activity and Access (the resolved spec in plain words, `lib/access.ts`); and
+Settings as a full view with sections and a row editor for lists. Connect,
+approval and the new-agent.yaml review were text drawn in the terminal pane;
+they are now sheets over the window. The preview is a separate native webview
+drawn above the page (D35), so it is hidden while a sheet, the project menu or
+Settings is open; otherwise it would show through.
+
+Also new: the last 8 projects opened are listed on the welcome screen and in
+the project menu (with Running from the daemon's session list); a project that
+is already running when opened shows its terminal without Start; Stop calls
+`POST /v1/sessions/{id}/stop`; and a folder dropped on the window opens. Fonts
+are the system's: the CSP allows no web fonts.

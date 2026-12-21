@@ -223,6 +223,8 @@ struct InitPreview {
     agents: Vec<AgentChoice>,
     /// The starter agent.yaml, for review; pass back to `init_save`.
     text: String,
+    /// It resolved (preset and sign-in included), for the plain-language summary.
+    resolved: ResolvedView,
 }
 
 /// The starter agent.yaml `fortling init` would write for `agent` (default: the
@@ -245,9 +247,10 @@ fn init_render(dir: &std::path::Path, agent: Option<&str>) -> Result<InitPreview
         .ok_or_else(|| format!("unknown agent '{name}'"))?;
     let text = fortling_spec::init::render(&fortling_spec::init::detect(dir), &name, entry);
     // Never offer a file we would reject ourselves.
-    fortling_spec::resolve(&text, None)
+    let resolved = resolve_text(&text, None)
         .map_err(|e| format!("the generated agent.yaml failed validation (bug): {e}"))?;
     Ok(InitPreview {
+        resolved,
         agents: catalog
             .agents
             .iter()
@@ -293,48 +296,113 @@ fn init_save(repo: String, agent: String, text: String) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The project the app opens at launch: the last one opened with an agent.yaml.
-#[derive(Serialize, serde::Deserialize)]
-struct LastProject {
+/// A project the app opened (with a valid agent.yaml).
+#[derive(Serialize, serde::Deserialize, Clone)]
+struct RecentProject {
     repo: String,
     profile: Option<String>,
 }
 
-fn last_project_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+/// What the app remembers between launches: recently opened projects, newest
+/// first, and whether to reopen the newest at launch (false once it was closed).
+#[derive(Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Projects {
+    #[serde(default)]
+    reopen: bool,
+    #[serde(default)]
+    recent: Vec<RecentProject>,
+}
+
+const MAX_RECENT: usize = 8;
+
+fn projects_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     Ok(app
         .path()
         .app_config_dir()
         .map_err(|e| e.to_string())?
-        .join("last-project.json"))
+        .join("projects.json"))
 }
 
-#[tauri::command]
-fn last_project_get(app: tauri::AppHandle) -> Option<LastProject> {
-    let b = std::fs::read(last_project_path(&app).ok()?).ok()?;
-    serde_json::from_slice(&b).ok()
+fn projects_load(app: &tauri::AppHandle) -> Projects {
+    projects_path(app)
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
-/// Remember `repo` (or forget it: `None`).
-#[tauri::command]
-fn last_project_set(
-    app: tauri::AppHandle,
-    repo: Option<String>,
-    profile: Option<String>,
-) -> Result<(), String> {
-    let path = last_project_path(&app)?;
-    let Some(repo) = repo else {
-        return match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
-        };
-    };
+fn projects_store(app: &tauri::AppHandle, p: &Projects) -> Result<(), String> {
+    let path = projects_path(app)?;
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    let profile = profile.filter(|p| !p.is_empty());
-    let body = serde_json::to_vec(&LastProject { repo, profile }).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec_pretty(p).map_err(|e| e.to_string())?;
     std::fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[tauri::command]
+fn projects_get(app: tauri::AppHandle) -> Projects {
+    projects_load(&app)
+}
+
+/// `repo` opened with a valid agent.yaml: newest recent, reopened at launch.
+#[tauri::command]
+fn project_opened(
+    app: tauri::AppHandle,
+    repo: String,
+    profile: Option<String>,
+) -> Result<(), String> {
+    let mut p = projects_load(&app);
+    p.recent.retain(|r| r.repo != repo);
+    p.recent.insert(
+        0,
+        RecentProject {
+            repo,
+            profile: profile.filter(|x| !x.is_empty()),
+        },
+    );
+    p.recent.truncate(MAX_RECENT);
+    p.reopen = true;
+    projects_store(&app, &p)
+}
+
+/// The open project was closed: start empty next launch. `forget`: also drop
+/// `repo` from the recent list (it moved, or lost its agent.yaml).
+#[tauri::command]
+fn project_closed(app: tauri::AppHandle, forget: Option<String>) -> Result<(), String> {
+    let mut p = projects_load(&app);
+    p.reopen = false;
+    if let Some(repo) = forget {
+        p.recent.retain(|r| r.repo != repo);
+    }
+    projects_store(&app, &p)
+}
+
+/// Every session the daemon knows, to show which projects are running.
+#[tauri::command]
+async fn sessions_list() -> Result<Vec<SessionStatus>, String> {
+    client()?
+        .expect::<(), _>(fortling_client::Method::GET, "/v1/sessions", None)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Stop a session's sandbox (kept; Start runs it again).
+#[tauri::command]
+async fn session_stop(session: String) -> Result<SessionStatus, String> {
+    if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("invalid session id".into());
+    }
+    client()?
+        .expect::<(), _>(
+            fortling_client::Method::POST,
+            &format!("/v1/sessions/{session}/stop"),
+            None,
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 /// The standard menu, with Open Project… and Close Project at the top of
@@ -367,12 +435,17 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
 fn resolve_spec(repo: String, profile: Option<String>) -> Result<ResolvedView, String> {
     let path = PathBuf::from(repo).join(fortling_spec::SPEC_FILE_NAME);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    resolve_text(&text, profile.as_deref())
+}
+
+/// Resolve agent.yaml text as the daemon will apply it.
+fn resolve_text(text: &str, profile: Option<&str>) -> Result<ResolvedView, String> {
     // As the daemon will apply it: with the user's agent sign-in (M5.5) from
     // the agent catalog in use (M5.6).
     let (settings, catalog) = user_settings_and_catalog();
     let (resolved, _, mut warnings) = fortling_spec::resolve_for(
-        &text,
-        profile.as_deref(),
+        text,
+        profile,
         Some(fortling_spec::auth::User {
             settings: &settings,
             catalog: &catalog.catalog,
@@ -806,8 +879,11 @@ pub fn run() {
             repo_check,
             init_preview,
             init_save,
-            last_project_get,
-            last_project_set,
+            projects_get,
+            project_opened,
+            project_closed,
+            sessions_list,
+            session_stop,
             open_repo,
             session_log,
             allow_host_preview,

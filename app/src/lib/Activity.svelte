@@ -137,12 +137,15 @@
   {#if error}<p class="error">{error}</p>{/if}
   {#if edit}
     <div class="edit" role="dialog" aria-label="Allow {edit.host}">
-      <p>Allow <code>{edit.host}</code>: this change to agent.yaml. It widens access, so Start asks you to approve it.</p>
+      <p>
+        Allow <code>{edit.host}</code> with this change to agent.yaml. It gives the sandbox more access, so the next
+        Start asks you to approve it.
+      </p>
       <pre>{#each edit.diff as d}<span class={d.op === "+" ? "add" : d.op === "-" ? "del" : ""}>{d.op} {d.text}
 </span>{/each}</pre>
       <div class="actions">
-        <button onclick={save} disabled={saving}>{saving ? "Saving…" : "Save agent.yaml"}</button>
-        <button onclick={() => (edit = null)} disabled={saving}>Cancel</button>
+        <button class="btn" onclick={() => (edit = null)} disabled={saving}>Cancel</button>
+        <button class="btn primary" onclick={save} disabled={saving}>{saving ? "Saving…" : "Save agent.yaml"}</button>
       </div>
     </div>
   {:else}
@@ -153,11 +156,13 @@
       {#each entries as e}
         {@const host = blockedHost(e)}
         <div class="row {label(e)}" title={e.source === "sandbox" ? "Reported from inside the sandbox" : ""}>
-          <span class="time">{time(e.ts)}</span>
+          <span class="time mono">{time(e.ts)}</span>
           <span class="tag">{label(e)}</span>
-          <span class="text">{text(e)}</span>
-          {#if e.rule && e.allowed === false}<span class="rule">{str(e, "rule")}</span>{/if}
-          {#if host}<button class="link" onclick={() => allow(host)}>Allow this host</button>{/if}
+          <span class="text">
+            <span class="mono">{text(e)}</span>
+            {#if e.rule && e.allowed === false}<span class="rule">{str(e, "rule")}</span>{/if}
+          </span>
+          {#if host}<button class="btn small" onclick={() => allow(host)}>Allow this host…</button>{/if}
         </div>
       {/each}
     </div>
@@ -168,91 +173,109 @@
   .activity {
     display: flex;
     flex-direction: column;
-    height: 100%;
+    flex: 1;
     min-height: 0;
   }
   .filters {
     display: flex;
-    gap: 4px;
-    margin-bottom: 6px;
+    gap: 6px;
+    padding: 10px 16px 8px;
+    flex-wrap: wrap;
   }
   .filters button {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 14px;
+    border: 1px solid var(--field-border);
+    background: var(--surface);
     font-size: 12px;
-    padding: 1px 8px;
+    font-weight: 500;
+    cursor: pointer;
   }
   .filters button.active {
-    font-weight: 600;
+    border-color: var(--fg);
+    background: var(--fg);
+    color: var(--bg);
   }
   .list {
     flex: 1;
     overflow: auto;
-    font-size: 12px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
   }
   .row {
-    display: flex;
-    gap: 8px;
-    align-items: baseline;
-    padding: 1px 0;
-    border-bottom: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: 72px 80px minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: center;
+    padding: 7px 16px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .row.blocked {
+    background: var(--warn-soft);
   }
   .time {
+    font-size: 12px;
     color: var(--muted);
-    flex: none;
   }
   .tag {
-    flex: none;
-    min-width: 56px;
-    text-transform: uppercase;
-    font-size: 10px;
+    text-transform: capitalize;
     color: var(--muted);
   }
   .row.blocked .tag {
-    color: var(--danger);
-  }
-  .row.secret .tag {
+    font-weight: 600;
     color: var(--warn);
   }
+  .row.secret .tag {
+    color: var(--accent);
+  }
   .text {
-    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .text .mono {
+    font-size: 12px;
     white-space: pre-wrap;
-    word-break: break-all;
+    overflow-wrap: anywhere;
   }
   .rule {
+    font-size: 12px;
     color: var(--muted);
-    flex: none;
-    max-width: 40%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  button.link {
-    flex: none;
-    font-size: 11px;
-    padding: 0 6px;
+  .edit {
+    padding: 0 16px 12px;
+    overflow: auto;
+  }
+  .edit p {
+    margin: 0 0 8px;
   }
   .edit pre {
-    font-size: 12px;
-    padding: 6px;
-    border: 1px solid var(--border);
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--sunken);
     overflow: auto;
   }
   .add {
-    color: #2e7d32;
+    color: var(--ok);
   }
   .del {
     color: var(--danger);
   }
   .actions {
     display: flex;
+    justify-content: flex-end;
     gap: 8px;
   }
   .error {
-    color: var(--danger);
-    white-space: pre-wrap;
-    margin: 0 0 4px;
+    margin: 0 16px 4px;
   }
   .placeholder {
+    padding: 0 16px;
     color: var(--muted);
   }
 </style>
