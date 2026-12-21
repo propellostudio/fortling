@@ -50,8 +50,8 @@ TEST_VM=agent@<vm-address> scripts/test-vm/run-tests.sh
 ```
 
 This copies the working tree to the VM (excluding `target/`, `.git`, `.dev/` and
-`node_modules`) and runs `cargo test -p agentd --test lifecycle` with
-`AGENTD_REQUIRE_DOCKER=1` and `AGENTD_REQUIRE_GVISOR=1`. A missing engine or a
+`node_modules`) and runs `cargo test -p fortling --test lifecycle` with
+`FORTLING_REQUIRE_DOCKER=1` and `FORTLING_REQUIRE_GVISOR=1`. A missing engine or a
 missing `runsc` fails the run rather than skipping. Pass other `cargo test`
 arguments to run something else.
 

@@ -1,5 +1,5 @@
 [package]
-name = "agentd-policy"
+name = "fortling-policy"
 description = "Policy evaluation: spec change classification, egress decisions"
 version.workspace = true
 edition.workspace = true
@@ -8,5 +8,5 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-agentd-spec = { version = "0.1.0", path = "../spec" }
+fortling-spec = { version = "0.1.0", path = "../spec" }
 serde = { version = "1.0.230", features = ["derive"] }

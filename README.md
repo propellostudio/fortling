@@ -1,8 +1,8 @@
-# agentd
+# fortling
 
 **Run AI coding agents in a sandbox, declared by a file in your repo.**
 
-agentd runs Claude Code (and Codex, Gemini CLI, opencode) inside a container
+fortling runs Claude Code (and Codex, Gemini CLI, opencode) inside a container
 on your machine, with security defaults you'd otherwise have to build yourself:
 
 - **Nothing leaves by default.** All network traffic goes through a
@@ -19,7 +19,7 @@ on your machine, with security defaults you'd otherwise have to build yourself:
   allows a new host, mounts a path or adds a secret waits for your approval,
   whoever made it. Narrowing edits apply right away.
 
-It's local-first: a daemon (`agentd daemon`), a CLI, and a desktop app (Tauri)
+It's local-first: a daemon (`fortling daemon`), a CLI, and a desktop app (Tauri)
 with the agent's terminal, a live preview of the dev servers it starts, an
 activity log, and a settings form for `agent.yaml`.
 
@@ -34,7 +34,7 @@ activity log, and a settings form for `agent.yaml`.
  agent.yaml (in your repo)          desktop app / CLI
         │                                  │  local Unix socket (HTTP + WebSocket)
         ▼                                  ▼
- ┌──────────────────────────── agentd daemon ───────────────────────────────┐
+ ┌─────────────────────────── fortling daemon ──────────────────────────────┐
  │ resolve: preset → agent.yaml → profile → your sign-in, with provenance   │
  │ diff against what you approved; widening waits for you                   │
  │ reconcile through a driver interface (Docker today; gVisor optional)     │
@@ -55,7 +55,7 @@ choice, with its reasons and the alternatives rejected, is in
 
 ## `agent.yaml`
 
-`agentd init` detects your stack and writes a commented starting point, like:
+`fortling init` detects your stack and writes a commented starting point, like:
 
 ```yaml
 version: 1
@@ -77,7 +77,7 @@ network:
 
 # secrets:
 #   NPM_TOKEN:
-#     from: keychain://agentd/npm-token   # a reference; the value stays in your keychain
+#     from: keychain://fortling/npm-token   # a reference; the value stays in your keychain
 #     hosts: [registry.npmjs.org]         # the only hosts it is ever sent to
 
 preview:
@@ -89,7 +89,7 @@ profiles:
 ```
 
 The [JSON Schema](schema/agent.schema.json) documents every field.
-`agentd resolve` prints the final values and which layer set each one.
+`fortling resolve` prints the final values and which layer set each one.
 
 ## Requirements
 
@@ -105,19 +105,19 @@ The [JSON Schema](schema/agent.schema.json) documents every field.
 There are no release builds yet, so build from source:
 
 ```sh
-git clone <this repo> agentd && cd agentd
-cargo build                          # target/debug/agentd
+git clone <this repo> fortling && cd fortling
+cargo build                          # target/debug/fortling
 scripts/build-images.sh              # once: the egress proxy and preview relay image
-target/debug/agentd daemon &         # keep it running
+target/debug/fortling daemon &         # keep it running
 
 # Sign in once (per user, not per repo). The token goes to your keychain.
 claude setup-token                   # on the host, with a Claude subscription
-target/debug/agentd auth connect claude-code
+target/debug/fortling auth connect claude-code
 
 cd ~/code/your-project
-/path/to/agentd/target/debug/agentd init     # writes agent.yaml
-/path/to/agentd/target/debug/agentd up       # builds (1–3 min the first time) and starts
-/path/to/agentd/target/debug/agentd attach   # the agent's terminal; Ctrl-] detaches
+/path/to/fortling/target/debug/fortling init     # writes agent.yaml
+/path/to/fortling/target/debug/fortling up       # builds (1–3 min the first time) and starts
+/path/to/fortling/target/debug/fortling attach   # the agent's terminal; Ctrl-] detaches
 ```
 
 The desktop app does the same (`cd app && npm ci && npm run tauri dev`): choose
@@ -126,19 +126,19 @@ a repository, click Start.
 ### CLI
 
 ```sh
-agentd init | validate | resolve [--profile p]    # write, check, explain agent.yaml
-agentd up [--yes]                                 # create or update the sandbox; asks before widening
-agentd attach                                     # the agent's terminal
-agentd exec -- <cmd>                              # run a command inside
-agentd status                                     # phase, expiry, pending edits
-agentd previews                                   # dev servers and their preview URLs
-agentd logs [--type command|file|network|secret|blocked|warning]
-agentd allow <host>                               # allow a blocked host (shows the diff first)
-agentd stop | down [--purge]                      # stop, or remove (with its caches)
-agentd auth [connect <agent>]                     # agent sign-in
-agentd secrets set|check                          # project secrets in the keychain
-agentd agents [update <agent>]                    # agent CLI versions
-agentd catalog                                    # the agents agentd knows
+fortling init | validate | resolve [--profile p]    # write, check, explain agent.yaml
+fortling up [--yes]                                 # create or update the sandbox; asks before widening
+fortling attach                                     # the agent's terminal
+fortling exec -- <cmd>                              # run a command inside
+fortling status                                     # phase, expiry, pending edits
+fortling previews                                   # dev servers and their preview URLs
+fortling logs [--type command|file|network|secret|blocked|warning]
+fortling allow <host>                               # allow a blocked host (shows the diff first)
+fortling stop | down [--purge]                      # stop, or remove (with its caches)
+fortling auth [connect <agent>]                     # agent sign-in
+fortling secrets set|check                          # project secrets in the keychain
+fortling agents [update <agent>]                    # agent CLI versions
+fortling catalog                                    # the agents fortling knows
 ```
 
 ## Desktop app
@@ -162,7 +162,7 @@ agentd catalog                                    # the agents agentd knows
   only, and the agent could tamper with it. Network and file events are
   recorded outside the sandbox.
 - Agent catalog updates must be signed, and no signing key is configured yet,
-  so `agentd catalog update` refuses every update ([docs/CATALOG.md](docs/CATALOG.md)).
+  so `fortling catalog update` refuses every update ([docs/CATALOG.md](docs/CATALOG.md)).
 - Codex, Gemini CLI and opencode sign in with API keys only.
 - Base images are pinned by tag, not digest.
 - Not built: cloud sandboxes, a team console, Windows, microVM isolation.
@@ -178,7 +178,7 @@ agree on the approach.
 ### Layout
 
 ```
-crates/agentd         daemon + CLI (one binary): sessions, images, previews, activity log
+crates/fortling         daemon + CLI (one binary): sessions, images, previews, activity log
 crates/spec           agent.yaml: parse, validate, merge with provenance, comment-keeping edits
 crates/proxy          the egress proxy (DNS, TLS, HTTP; secret substitution)
 crates/driver*        the sandbox driver interface, the Docker driver, a fake for tests
@@ -197,9 +197,9 @@ cargo test                                   # everything that needs no Docker, 
 cargo clippy --all-targets -- -D warnings
 cargo deny check                             # licenses and advisories
 
-# Docker + gVisor suites (Linux with Docker; set AGENTD_REQUIRE_GVISOR=1 to require gVisor):
+# Docker + gVisor suites (Linux with Docker; set FORTLING_REQUIRE_GVISOR=1 to require gVisor):
 scripts/build-images.sh
-AGENTD_REQUIRE_DOCKER=1 cargo test -p agentd --test lifecycle --test security \
+FORTLING_REQUIRE_DOCKER=1 cargo test -p fortling --test lifecycle --test security \
   --test agent --test preview_docker --test cache_docker --test activity_docker \
   -- --test-threads=1
 # On macOS, run them in a Linux VM: docs/TEST_VM.md
@@ -212,7 +212,7 @@ cd app && npm ci && npm run check && npm test && npm run build
 ### Ground rules
 
 - **Security defaults are not negotiable.** Never weaken one to make a test
-  pass. The security suite (`crates/agentd/tests/security.rs`) blocks
+  pass. The security suite (`crates/fortling/tests/security.rs`) blocks
   releases. If something can't be done on a platform, detect it, degrade with a
   clear warning, and record it.
 - **`agent.yaml` is the source of truth.** The CLI and app read and write it,

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://agentd.dev/schema/agent.schema.json",
+  "$id": "https://fortling.dev/schema/agent.schema.json",
   "title": "agent.yaml",
   "description": "Declarative spec for running an AI coding agent in a sandbox. Merge order: preset, then this file, then the selected profile. Lists replace by default; a key with a trailing '+' (e.g. 'allow+') appends to the list from earlier layers instead.",
   "type": "object",
@@ -42,7 +42,7 @@
       "additionalProperties": false,
       "properties": {
         "name": {
-          "description": "Which agent CLI runs in the terminal. Names from the agent catalog (`agentd catalog`) get their CLI installed and the user's sign-in; 'custom' requires command.",
+          "description": "Which agent CLI runs in the terminal. Names from the agent catalog (`fortling catalog`) get their CLI installed and the user's sign-in; 'custom' requires command.",
           "type": "string",
           "examples": ["claude-code", "codex", "gemini-cli", "opencode", "custom"]
         },
@@ -52,7 +52,7 @@
           "minItems": 1
         },
         "version": {
-          "description": "Exact version of the agent CLI to install (its npm version, e.g. \"2.1.4\"). Omit to use the version last installed with `agentd agents update` (the latest at first use). Not for 'custom'.",
+          "description": "Exact version of the agent CLI to install (its npm version, e.g. \"2.1.4\"). Omit to use the version last installed with `fortling agents update` (the latest at first use). Not for 'custom'.",
           "type": "string",
           "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$",
           "examples": ["2.1.4"]

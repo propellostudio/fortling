@@ -1,6 +1,6 @@
 [package]
-name = "agentd-relay"
-description = "Tiny in-sandbox TCP relay for agentd previews: pipes stdin/stdout to a port on the sandbox's loopback"
+name = "fortling-relay"
+description = "Tiny in-sandbox TCP relay for fortling previews: pipes stdin/stdout to a port on the sandbox's loopback"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

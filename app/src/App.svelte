@@ -35,7 +35,7 @@
   let secret = $state("");
   // Bottom drawer: the session's activity log, the settings form, or the resolved spec.
   let drawer = $state<"activity" | "settings" | "spec">("activity");
-  // A repo without agent.yaml: the starter `agentd init` would write, for review.
+  // A repo without agent.yaml: the starter `fortling init` would write, for review.
   let init = $state<InitPreview | null>(null);
 
   onMount(() => {
@@ -127,7 +127,7 @@
   async function checkAuth(): Promise<boolean> {
     await loadAuth();
     if (!auth || !view) return true;
-    // A repo that defines the secret itself manages it (agentd secrets set).
+    // A repo that defines the secret itself manages it (fortling secrets set).
     const repoManaged = auth.credentials.some((c) => {
       const o = view!.origins[`/secrets/${c.env}/from`];
       return o && o.layer.kind !== "user";
@@ -254,7 +254,7 @@
     await start(null);
   }
 
-  // `agentd up`, then the agent terminal. Widening changes wait for approval.
+  // `fortling up`, then the agent terminal. Widening changes wait for approval.
   async function start(approve: string | null) {
     loading = true;
     error = null;

@@ -18,12 +18,12 @@ state the file does not.
 
 ```
 schema/agent.schema.json     Published JSON Schema (draft 2020-12)
-catalog/agents.json          The built-in agent catalog (compiled into agentd)
+catalog/agents.json          The built-in agent catalog (compiled into fortling)
 crates/
   hostmatch/                 Host pattern matching (shared by spec checks and the proxy)
-  catalog/                   agentd-catalog: the agent catalog (format, validation,
+  catalog/                   fortling-catalog: the agent catalog (format, validation,
                              Ed25519 signatures, built-in + update + local; D51)
-  spec/                      agentd-spec: parse, validate, merge+provenance, model, init
+  spec/                      fortling-spec: parse, validate, merge+provenance, model, init
   driver/                    SandboxDriver trait, types, Registry, /proc/net/tcp parser;
                              no runtime libraries
   driver-fake/               In-memory driver for tests (records calls)
@@ -31,16 +31,16 @@ crates/
   policy/                    Spec diff classified widen/tighten/neutral (approvals)
   api/                       Daemon API types, exec and agent-terminal WebSocket
                              protocols, session ids
-  client/                    agentd-client: the socket client and paths, shared by
+  client/                    fortling-client: the socket client and paths, shared by
                              the CLI and the desktop app
   secrets/                   Secret references; keychain (macOS Keychain / Secret
                              Service) and env:// backends; placeholders
-  proxy/                     agentd-proxy: allowlist DNS, SNI/Host routing, TLS
+  proxy/                     fortling-proxy: allowlist DNS, SNI/Host routing, TLS
                              inspection for secret-bound hosts, substitution and
                              response scrubbing, control protocol (lib + binary)
-  relay/                     agentd-relay: static, dependency-free stdin/stdout ⇄
+  relay/                     fortling-relay: static, dependency-free stdin/stdout ⇄
                              sandbox-loopback TCP pipe, copied into sandboxes (D42)
-  agentd/                    The binary + library:
+  fortling/                    The binary + library:
     src/sandbox.rs           resolved spec → SandboxSpec (mount safety, isolation, network plan)
     src/egress.rs            session CA + trust bundle, placeholders, proxy config,
                              control connection, session log
@@ -50,7 +50,7 @@ crates/
     src/preview.rs           port selection, the Host-routed preview server on
                              127.0.0.1:7770, host rewrite, WebSocket pass-through (D43)
     src/lifecycle.rs         up/status/stop/down/exec/attach/logs commands
-    src/fetch.rs             HTTPS GET for `agentd catalog update <url>`
+    src/fetch.rs             HTTPS GET for `fortling catalog update <url>`
     src/activity.rs          the session log: append/tail/categories, workspace
                              watchers, the in-sandbox command hook and collector
 app/                         Tauri 2 + Svelte 5 desktop app
@@ -73,14 +73,14 @@ docs/                        MVP (principles, milestones), ROADMAP, DECISIONS, t
 ```
 
 Dependency rule: nothing above `driver` may depend on `bollard` or any other
-runtime library. Only `agentd` wires `driver-docker` into the registry. The proxy
+runtime library. Only `fortling` wires `driver-docker` into the registry. The proxy
 crate knows nothing about runtimes either: the driver only starts it and carries
 its stdin/stdout.
 
 ## Egress and secrets (built, M2)
 
 ```
- sandbox (placeholders only)          proxy (agentd-proxy)                      internet
+ sandbox (placeholders only)          proxy (fortling-proxy)                      internet
    resolv.conf → proxy ──DNS──▶  allowed name? A = proxy : NXDOMAIN
    connect name:443    ──TLS──▶  SNI allowed? ─no─▶ close (logged)
                                    │ yes, no secret bound ─▶ tunnel, not decrypted ──▶ host:443
@@ -91,7 +91,7 @@ its stdin/stdout.
    connect name:80     ──HTTP─▶  Host allowed? forward, never substitute ───────────▶ host:80
                                  upstream IP loopback/link-local? refuse; private? per spec
  daemon ◀──JSON lines over attached stdin/stdout──▶ proxy: hello, config, ready, events
-   events ─▶ <state>/logs/<id>.jsonl ─▶ agentd logs (M6: activity drawer)
+   events ─▶ <state>/logs/<id>.jsonl ─▶ fortling logs (M6: activity drawer)
 ```
 
 Decisions: D29 (topology), D30 (secrets), D31 (CA), D32 (crypto), D33 (control
@@ -101,7 +101,7 @@ and log), D34 (image).
 
 ```
  xterm.js ─Channel/commands─▶ Tauri backend ─┐
- agentd attach (CLI) ────────────────────────┼─ WS /v1/sessions/{id}/agent ─▶ daemon
+ fortling attach (CLI) ──────────────────────┼─ WS /v1/sessions/{id}/agent ─▶ daemon
                                              ┘   one AgentTerm per session:
                                                  256 KiB scrollback, fan-out, last resize wins
                                                      │ docker exec -t (sh wrapper → agent.command)
@@ -124,7 +124,7 @@ until someone restarts it (D36).
    │ Location localhost:<port> → preview URL
    │ one upstream connection per browser connection; 101 → bidirectional copy (HMR)
    ▼
- driver.connect_port: docker exec -i /opt/agentd/agentd-relay <port>
+ driver.connect_port: docker exec -i /opt/fortling/fortling-relay <port>
    ▼
  sandbox loopback :<port>  (dev server; no published ports, works with network: none)
 ```
@@ -139,15 +139,15 @@ URL to the system browser, which reaches the same server (D42–D44).
  agent.yaml runtime.image: base/node-24        agent: { name: claude-code, version?: 2.1.4 }
    │                                                     │
    ▼ images.rs (Dockerfiles compiled in)                 ▼ version: pinned › agents.json › npm view
- agentd-base-node-24:<dockerfile hash>   ──FROM──▶  agentd-agent-claude-code:<ver>-node-24-<hash>
+ fortling-base-node-24:<dockerfile hash>   ──FROM──▶  fortling-agent-claude-code:<ver>-node-24-<hash>
    built by the daemon via driver.build_image          npm install -g @anthropic-ai/claude-code@<ver>
                                                            │
  sandbox ◀────────────────────────────────────────────────┘
    /home/agent        ← volume <id>-home   (kept across down/up; down --purge removes)
-   /var/cache/agentd  ← volume <id>-cache  (npm, pip, go mod/build, yarn)
+   /var/cache/fortling  ← volume <id>-cache  (npm, pip, go mod/build, yarn)
 ```
 
-`agentd agents update <agent>` / `POST /v1/agents/{name}/update` builds the
+`fortling agents update <agent>` / `POST /v1/agents/{name}/update` builds the
 layer for the bases in use and records the version as the default. Sessions
 switch at their next `up`. The session status carries `agent_version`, so the
 app can offer "Update to X" and "Restart agent to use X" (D46–D48).
@@ -156,10 +156,10 @@ app can offer "Update to X" and "Restart agent to use X" (D46–D48).
 
 ```
  <state>/settings.json  { "auth": { "claude-code": "subscription" } }     (per user)
-        │                                   keychain://agentd/claude-oauth-token
+        │                                   keychain://fortling/claude-oauth-token
         ▼                                                ▲ stored by the daemon
  resolve_for(file, profile, settings)                    │ PUT /v1/auth/{agent}
-   preset → file → profile → user layer:                 │ (app Connect / agentd auth connect)
+   preset → file → profile → user layer:                 │ (app Connect / fortling auth connect)
      network.egress.allow+  [api.anthropic.com, platform.claude.com]
      secrets.CLAUDE_CODE_OAUTH_TOKEN { hosts: [api.anthropic.com] }  (unless the repo has its own)
         │
@@ -175,9 +175,9 @@ The proxy swaps the placeholder for the real value only on requests to
  catalog/agents.json (compiled in, trusted)
    └─ replaced by <state>/catalog/update.json   if signed by a trusted key and serial is higher
         └─ plus <state>/catalog/local.json        whole agents, the user's own
-             = effective catalog  ── read afresh by: agentd init · images (npm, bin)
+             = effective catalog  ── read afresh by: fortling init · images (npm, bin)
                                                      · sign-in user layer · GET /v1/auth · the app
- agentd catalog update <file|url>: verify → validate → serial newer? → one atomic write
+ fortling catalog update <file|url>: verify → validate → serial newer? → one atomic write
 ```
 
 Each agent: `label`, `command`, `env` (for `init`), `npm`, `bin` (the CLI
@@ -190,14 +190,15 @@ is bound to approved hosts only, and `up` asks (D51–D53, docs/CATALOG.md).
 
 ```
  proxy events (dns/tls/http, secret names) ──────────────┐ source egress
- daemon: agentd exec, agent started/exited ──────────────┤ source agentd
+ daemon: fortling exec, agent started/exited ────────────┤ source fortling
  host watcher on the workspace (1 s batches) ────────────┤ source workspace
- bash in sandbox → BASH_ENV hook → /tmp/.agentd-commands │
+ bash in sandbox → BASH_ENV hook → /tmp/.fortling-commands
+                                                         │
     └─ daemon collects every 2 s (sh script via exec) ───┤ source sandbox (untrusted)
                                                          ▼
                          <state>/logs/<id>.jsonl  ── GET /v1/sessions/{id}/log?tail&type
                                                          │
-             agentd logs [--type …]          app: Activity drawer (polls 2 s, filters)
+             fortling logs [--type …]          app: Activity drawer (polls 2 s, filters)
                                                          │ blocked request: "Allow this host"
                      spec::edit::allow_host (text edit, verified) → diff → write if unchanged
                                                          │ widening → approval at up / Start
@@ -216,7 +217,7 @@ agent.yaml text
 ```
 
 `Resolved.origins` maps a JSON Pointer to a `FieldOrigin { layer, op, history }`
-for every leaf, list and list element. `agentd resolve` and the app's bottom
+for every leaf, list and list element. `fortling resolve` and the app's bottom
 panel render it.
 
 ## Daemon API (built)
@@ -230,7 +231,7 @@ resends the request with the digest (D19).
 ## Reconcile (built)
 
 ```
-agentd up / file watcher ──▶ resolve spec ──▶ policy::diff(applied, new)
+fortling up / file watcher ──▶ resolve spec ──▶ policy::diff(applied, new)
                                    │ widen? ──▶ hold (needs approval)
                                    ▼
                          sandbox::build ──▶ SandboxSpec + create-digest label
@@ -246,9 +247,9 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
 
 ```
  ┌───────────── host ─────────────────────────────────────────────┐
- │  agentd CLI ─┐                                                 │
- │              ├─ HTTP/JSON + WS over Unix socket ─▶ agentd daemon
- │  Tauri app ──┘                                   │  reconcile loop (notify on agent.yaml)
+ │  fortling CLI ─┐                                               │
+ │                ├─ HTTP/JSON + WS over Unix socket ─▶ fortling daemon
+ │  Tauri app ────┘                                 │  reconcile loop (notify on agent.yaml)
  │    main webview (IPC)                            │  driver registry → driver-docker
  │    preview webview (no IPC, own origin) ──▶ 127.0.0.1:7770  preview router (Host-based)
  └──────────────────────────────────────────────────┼─────────────┘
@@ -258,7 +259,7 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
  │   sandbox container ── DNS, :80, :443 ──────▶ proxy sidecar ───┼─▶ egress bridge ─▶ internet
  │   /workspace (rw), protected paths (ro),       allowlist, logs,│
  │   agent.yaml (ro), placeholders only,          secret swap     │
- │   /opt/agentd/agentd-relay (root, ro) ◀── docker exec per preview connection
+ │   /opt/fortling/fortling-relay (root, ro) ◀── docker exec per preview connection
  └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -282,44 +283,44 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
 ## Testing
 
 - `cargo test`: spec and CLI unit and integration tests, including the M0
-  acceptance test (`crates/agentd/tests/init.rs`, using `testdata/nextjs-sample`).
+  acceptance test (`crates/fortling/tests/init.rs`, using `testdata/nextjs-sample`).
 - `npm run check && npm run build` in `app/`.
-- `crates/agentd/tests/daemon.rs`: daemon core against the fake driver (approval,
+- `crates/fortling/tests/daemon.rs`: daemon core against the fake driver (approval,
   in-place vs recreate, watcher rules, timeouts, drift, persistence).
 - `crates/proxy/tests/proxy.rs`: the proxy end to end in-process (real TLS both
   sides, recording upstreams): substitution only for bound hosts, scrubbing,
   tunnelling, blocking, Host/SNI mismatch, plain HTTP, opt-ins, DNS, live
   tightening, refused loopback/metadata addresses.
-- `crates/agentd/tests/egress.rs`: the daemon's egress handling against the fake
+- `crates/fortling/tests/egress.rs`: the daemon's egress handling against the fake
   driver (placeholders, config pushes, missing secrets, live edits, proxy crash,
   daemon restart, log).
-- `crates/agentd/tests/security.rs`: **the M2 security checks (release-blocking)**
+- `crates/fortling/tests/security.rs`: **the M2 security checks (release-blocking)**
   against Docker, runc and gVisor: no real key in the sandbox, example.com and
   non-allowed DNS fail by every path, nothing but the proxy is reachable, real key
   arrives only at the bound host, never leaks elsewhere, private ranges, log.
-- `crates/agentd/tests/terminal.rs`: the agent terminal over the real socket
+- `crates/fortling/tests/terminal.rs`: the agent terminal over the real socket
   against the fake driver (lazy start, shared attach, replay, detach, exit and
   restart, errors).
-- `crates/agentd/tests/agent.rs`: **M3 acceptance** against Docker, runc and
+- `crates/fortling/tests/agent.rs`: **M3 acceptance** against Docker, runc and
   gVisor: a real PTY that follows resizes, agent writes in /workspace appear on
   the host as the user, detach/reattach, exit/restart, and Claude Code starting
   from base/node-24.
-- `crates/agentd/tests/preview.rs`: previews against the fake driver with a real
+- `crates/fortling/tests/preview.rs`: previews against the fake driver with a real
   HTTP/WebSocket server (rewrite on/off, redirects, keep-alive reuse, WebSockets,
   unknown hosts and ports, explicit port lists, stopped sandboxes).
-- `crates/agentd/tests/preview_docker.rs`: **M4 acceptance** against Docker, runc
+- `crates/fortling/tests/preview_docker.rs`: **M4 acceptance** against Docker, runc
   and gVisor: a dev server the agent starts on the sandbox's loopback is listed
   without config and served (HTTP, redirects, WebSocket echo, toggle); the relay
   is root-owned and not writable by the agent.
 - `testdata/preview-ipc-probe/`: the manual M4 security check in the desktop app.
 - `scripts/test-vm/check-app.sh`: clippy and tests for the Tauri backend in a
   throwaway Linux build container on the test VM.
-- `crates/catalog` unit tests and `crates/agentd/tests/catalog.rs`: **M5.6**
+- `crates/catalog` unit tests and `crates/fortling/tests/catalog.rs`: **M5.6**
   against the fake driver: a signed update adds an agent (CLI layer, sign-in)
   and a start-up host; a new credential host waits for approval at `up`; a
   tampered, foreign-key or older catalog is refused and the last good one
   stays; an installed file edited on disk is ignored with a warning.
-- `crates/agentd/tests/activity.rs`: **M6** against the fake driver: every
+- `crates/fortling/tests/activity.rs`: **M6** against the fake driver: every
   log category (exec, agent start/exit, collected shell commands, workspace
   files, blocked/allowed requests, secret names), and "allow this host" as a
   one-line edit applied after approval. `crates/spec/src/edit.rs` covers the
@@ -330,11 +331,11 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
   schema field set and removed on three file layouts, each result re-parsed
   and compared. `app/tests/settingsForm.test.ts`: the generated form (fields
   per schema type, profile scope, `+` keys, parsing, change collection).
-- `crates/agentd/tests/activity_docker.rs`: **M6 acceptance** against Docker,
+- `crates/fortling/tests/activity_docker.rs`: **M6 acceptance** against Docker,
   runc and gVisor: a real `bash -c` in the sandbox shows up as exec + shell
-  command + file + blocked + allowed request; `agentd allow` writes exactly
+  command + file + blocked + allowed request; `fortling allow` writes exactly
   one line, `up` asks, and the host is reachable after approval.
-- `crates/agentd/tests/lifecycle.rs`: the M1 acceptance check through the real CLI
+- `crates/fortling/tests/lifecycle.rs`: the M1 acceptance check through the real CLI
   and daemon processes, against the fake driver and (when reachable) Docker, plus
-  the gVisor tier. `AGENTD_REQUIRE_DOCKER=1` / `AGENTD_REQUIRE_GVISOR=1` make
+  the gVisor tier. `FORTLING_REQUIRE_DOCKER=1` / `FORTLING_REQUIRE_GVISOR=1` make
   missing runtimes fail instead of skip (D27).

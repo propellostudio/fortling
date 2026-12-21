@@ -12,9 +12,9 @@ use crate::Error;
 /// allow the host with it too.
 pub fn allow_host(text: &str, host: &str, profile: Option<&str>) -> Result<String, Error> {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if !agentd_catalog::valid_host(&host) {
+    if !fortling_catalog::valid_host(&host) {
         return Err(Error::Invalid(format!(
-            "'{host}' is not a host name agentd can allow"
+            "'{host}' is not a host name fortling can allow"
         )));
     }
     let (_, before, _) = crate::resolve(text, profile)?;

@@ -1,4 +1,4 @@
-# Dependency policy. Every license must be compatible with distributing agentd
+# Dependency policy. Every license must be compatible with distributing fortling
 # under Apache-2.0. Add to `allow` only after checking compatibility, and record
 # anything unusual in docs/DECISIONS.md.
 [graph]

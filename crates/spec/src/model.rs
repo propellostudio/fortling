@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn resolves_typed_model_with_warnings() {
-        let text = "version: 1\nsecrets:\n  ANTHROPIC_API_KEY:\n    from: keychain://agentd/anthropic-api-key\n    hosts: [api.anthropic.com]\n";
+        let text = "version: 1\nsecrets:\n  ANTHROPIC_API_KEY:\n    from: keychain://fortling/anthropic-api-key\n    hosts: [api.anthropic.com]\n";
         let (_, spec, warnings) = crate::resolve(text, None).unwrap();
         assert_eq!(spec.runtime.isolation, Isolation::Container);
         assert!(spec.secrets["ANTHROPIC_API_KEY"].inject.headers);

@@ -49,7 +49,7 @@ pub fn parse(url: &str, preview_port: u16) -> Result<Url, String> {
     if is_preview_url(&u, preview_port) {
         Ok(u)
     } else {
-        Err(format!("{url} is not an agentd preview URL"))
+        Err(format!("{url} is not an fortling preview URL"))
     }
 }
 
@@ -158,21 +158,21 @@ mod tests {
     #[test]
     fn only_preview_urls_pass() {
         let ok = |s: &str| is_preview_url(&Url::parse(s).unwrap(), 7770);
-        assert!(ok("http://agentd-app-1a2b3c4d-5173.localhost:7770/"));
+        assert!(ok("http://fortling-app-1a2b3c4d-5173.localhost:7770/"));
         assert!(ok(
-            "http://agentd-app-1a2b3c4d-5173.localhost:7770/src/main.ts?t=1#x"
+            "http://fortling-app-1a2b3c4d-5173.localhost:7770/src/main.ts?t=1#x"
         ));
         for bad in [
-            "https://agentd-app-1a2b3c4d-5173.localhost:7770/",
-            "http://agentd-app-1a2b3c4d-5173.localhost:7771/",
-            "http://agentd-app-1a2b3c4d-5173.localhost/",
+            "https://fortling-app-1a2b3c4d-5173.localhost:7770/",
+            "http://fortling-app-1a2b3c4d-5173.localhost:7771/",
+            "http://fortling-app-1a2b3c4d-5173.localhost/",
             "http://localhost:7770/",
             "http://localhost:1420/", // the app's own dev server
             "http://tauri.localhost:7770/",
             "http://ipc.localhost:7770/",
-            "http://a.agentd-app-5173.localhost:7770/",
-            "http://agentd-app-5173.localhost.evil.com:7770/",
-            "http://user@agentd-app-5173.localhost:7770/",
+            "http://a.fortling-app-5173.localhost:7770/",
+            "http://fortling-app-5173.localhost.evil.com:7770/",
+            "http://user@fortling-app-5173.localhost:7770/",
             "http://127.0.0.1:7770/",
             "tauri://localhost/",
             "ipc://localhost/",

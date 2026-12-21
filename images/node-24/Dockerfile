@@ -1,6 +1,6 @@
-# agentd catalog image `base/node-24`: Node.js 24 and common tools.
-# Embedded in agentd and built by the daemon on first use (never pulled). The
-# agent CLI is not here: agentd installs the one a repo uses, at its version,
+# fortling catalog image `base/node-24`: Node.js 24 and common tools.
+# Embedded in fortling and built by the daemon on first use (never pulled). The
+# agent CLI is not here: fortling installs the one a repo uses, at its version,
 # as a layer on top.
 #
 # The sandbox runs it as your uid (not root), with a writable /workspace, a
@@ -14,9 +14,9 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # CLIs cannot update themselves (root-owned; the registry is not allowed by
-# default): `agentd agents update` installs a new version as a new layer.
+# default): `fortling agents update` installs a new version as a new layer.
 ENV DISABLE_AUTOUPDATER=1 \
     NO_UPDATE_NOTIFIER=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 
-LABEL dev.agentd.catalog="node-24"
+LABEL dev.fortling.catalog="node-24"

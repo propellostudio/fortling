@@ -12,10 +12,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use agentd_api::agent::{self, AgentState, ServerMsg};
-use agentd_api::{Change, NeedsApproval, SessionStatus, TermSize, UpRequest, UpResponse};
-use agentd_client::{Client, Reply, error_from};
 use base64::Engine;
+use fortling_api::agent::{self, AgentState, ServerMsg};
+use fortling_api::{Change, NeedsApproval, SessionStatus, TermSize, UpRequest, UpResponse};
+use fortling_client::{Client, Reply, error_from};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::Message;
 #[derive(Serialize)]
 struct ResolvedView {
     #[serde(flatten)]
-    resolved: agentd_spec::Resolved,
+    resolved: fortling_spec::Resolved,
     warnings: Vec<String>,
 }
 
@@ -39,8 +39,8 @@ impl PreviewPort {
         if let Some(p) = *p {
             return Ok(p);
         }
-        let v: agentd_api::Version = client()?
-            .expect::<(), _>(agentd_client::Method::GET, "/v1/version", None)
+        let v: fortling_api::Version = client()?
+            .expect::<(), _>(fortling_client::Method::GET, "/v1/version", None)
             .await
             .map_err(|e| format!("{e:#}"))?;
         let port = v
@@ -55,7 +55,7 @@ impl PreviewPort {
 #[serde(rename_all = "camelCase")]
 struct PreviewList {
     preview_port: u16,
-    previews: Vec<agentd_api::Preview>,
+    previews: Vec<fortling_api::Preview>,
 }
 
 #[tauri::command]
@@ -66,7 +66,7 @@ async fn preview_list(
     let preview_port = port.get().await?;
     let previews = client()?
         .expect::<(), _>(
-            agentd_client::Method::GET,
+            fortling_client::Method::GET,
             &format!("/v1/sessions/{session}/previews"),
             None,
         )
@@ -83,12 +83,12 @@ async fn preview_set_rewrite(
     session: String,
     port: u16,
     rewrite_host: bool,
-) -> Result<agentd_api::Preview, String> {
+) -> Result<fortling_api::Preview, String> {
     client()?
         .expect(
-            agentd_client::Method::POST,
+            fortling_client::Method::POST,
             &format!("/v1/sessions/{session}/previews/{port}"),
-            Some(&agentd_api::PreviewSettings { rewrite_host }),
+            Some(&fortling_api::PreviewSettings { rewrite_host }),
         )
         .await
         .map_err(|e| format!("{e:#}"))
@@ -134,26 +134,26 @@ async fn preview_open_external(
 
 /// Agent CLIs and versions; `latest` asks npm (through the daemon).
 #[tauri::command]
-async fn agents_list(latest: bool) -> Result<Vec<agentd_api::AgentInfo>, String> {
+async fn agents_list(latest: bool) -> Result<Vec<fortling_api::AgentInfo>, String> {
     let path = if latest {
         "/v1/agents?latest=1"
     } else {
         "/v1/agents"
     };
     client()?
-        .expect::<(), _>(agentd_client::Method::GET, path, None)
+        .expect::<(), _>(fortling_client::Method::GET, path, None)
         .await
         .map_err(|e| format!("{e:#}"))
 }
 
 /// Install the latest version of an agent CLI (minutes on first build).
 #[tauri::command]
-async fn agent_update(name: String) -> Result<agentd_api::AgentUpdated, String> {
+async fn agent_update(name: String) -> Result<fortling_api::AgentUpdated, String> {
     client()?
         .expect(
-            agentd_client::Method::POST,
+            fortling_client::Method::POST,
             &format!("/v1/agents/{name}/update"),
-            Some(&agentd_api::AgentUpdate { version: None }),
+            Some(&fortling_api::AgentUpdate { version: None }),
         )
         .await
         .map_err(|e| format!("{e:#}"))
@@ -163,25 +163,25 @@ async fn agent_update(name: String) -> Result<agentd_api::AgentUpdated, String> 
 #[tauri::command]
 fn ui_log(message: String) {
     let message: String = message.chars().take(4000).collect();
-    eprintln!("[agentd ui] {message}");
+    eprintln!("[fortling ui] {message}");
 }
 
 /// The user's settings and agent catalog, as the daemon reads them.
 fn user_settings_and_catalog() -> (
-    agentd_spec::auth::UserSettings,
-    agentd_spec::catalog::Loaded,
+    fortling_spec::auth::UserSettings,
+    fortling_spec::catalog::Loaded,
 ) {
-    let state = agentd_client::paths::state_dir().ok();
+    let state = fortling_client::paths::state_dir().ok();
     let settings = state
         .as_ref()
         .and_then(|d| std::fs::read(d.join("settings.json")).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let catalog = match &state {
-        Some(d) => agentd_spec::catalog::Store::new(d).load(),
-        None => agentd_spec::catalog::Loaded {
-            catalog: agentd_spec::catalog::builtin().clone(),
-            source: agentd_spec::catalog::Source::BuiltIn,
+        Some(d) => fortling_spec::catalog::Store::new(d).load(),
+        None => fortling_spec::catalog::Loaded {
+            catalog: fortling_spec::catalog::builtin().clone(),
+            source: fortling_spec::catalog::Source::BuiltIn,
             local: vec![],
             warnings: vec![],
         },
@@ -205,7 +205,7 @@ fn repo_check(repo: String) -> Result<RepoCheck, String> {
         return Err(format!("{} is not a folder", dir.display()));
     }
     Ok(RepoCheck {
-        has_spec: dir.join(agentd_spec::SPEC_FILE_NAME).is_file(),
+        has_spec: dir.join(fortling_spec::SPEC_FILE_NAME).is_file(),
         dir: dir.display().to_string(),
     })
 }
@@ -225,7 +225,7 @@ struct InitPreview {
     text: String,
 }
 
-/// The starter agent.yaml `agentd init` would write for `agent` (default: the
+/// The starter agent.yaml `fortling init` would write for `agent` (default: the
 /// first catalog agent, Claude Code if present). Nothing is written.
 fn init_render(dir: &std::path::Path, agent: Option<&str>) -> Result<InitPreview, String> {
     let (_, loaded) = user_settings_and_catalog();
@@ -243,9 +243,9 @@ fn init_render(dir: &std::path::Path, agent: Option<&str>) -> Result<InitPreview
     let entry = catalog
         .agent(&name)
         .ok_or_else(|| format!("unknown agent '{name}'"))?;
-    let text = agentd_spec::init::render(&agentd_spec::init::detect(dir), &name, entry);
+    let text = fortling_spec::init::render(&fortling_spec::init::detect(dir), &name, entry);
     // Never offer a file we would reject ourselves.
-    agentd_spec::resolve(&text, None)
+    fortling_spec::resolve(&text, None)
         .map_err(|e| format!("the generated agent.yaml failed validation (bug): {e}"))?;
     Ok(InitPreview {
         agents: catalog
@@ -342,7 +342,13 @@ fn last_project_set(
 fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     let menu = Menu::default(app)?;
-    let open = MenuItem::with_id(app, "open-project", "Open Project…", true, Some("CmdOrCtrl+O"))?;
+    let open = MenuItem::with_id(
+        app,
+        "open-project",
+        "Open Project…",
+        true,
+        Some("CmdOrCtrl+O"),
+    )?;
     let close = MenuItem::with_id(app, "close-project", "Close Project", true, None::<&str>)?;
     let file = menu.items()?.into_iter().find_map(|i| {
         i.as_submenu()
@@ -359,15 +365,15 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
 
 #[tauri::command]
 fn resolve_spec(repo: String, profile: Option<String>) -> Result<ResolvedView, String> {
-    let path = PathBuf::from(repo).join(agentd_spec::SPEC_FILE_NAME);
+    let path = PathBuf::from(repo).join(fortling_spec::SPEC_FILE_NAME);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     // As the daemon will apply it: with the user's agent sign-in (M5.5) from
     // the agent catalog in use (M5.6).
     let (settings, catalog) = user_settings_and_catalog();
-    let (resolved, _, mut warnings) = agentd_spec::resolve_for(
+    let (resolved, _, mut warnings) = fortling_spec::resolve_for(
         &text,
         profile.as_deref(),
-        Some(agentd_spec::auth::User {
+        Some(fortling_spec::auth::User {
             settings: &settings,
             catalog: &catalog.catalog,
         }),
@@ -379,9 +385,9 @@ fn resolve_spec(repo: String, profile: Option<String>) -> Result<ResolvedView, S
 
 /// Each catalog agent's sign-in, from the daemon.
 #[tauri::command]
-async fn auth_list() -> Result<Vec<agentd_api::AgentAuthStatus>, String> {
+async fn auth_list() -> Result<Vec<fortling_api::AgentAuthStatus>, String> {
     client()?
-        .expect::<(), _>(agentd_client::Method::GET, "/v1/auth", None)
+        .expect::<(), _>(fortling_client::Method::GET, "/v1/auth", None)
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -393,12 +399,12 @@ async fn auth_connect(
     agent: String,
     credential: String,
     value: Option<String>,
-) -> Result<agentd_api::AgentAuthStatus, String> {
+) -> Result<fortling_api::AgentAuthStatus, String> {
     client()?
         .expect(
-            agentd_client::Method::PUT,
+            fortling_client::Method::PUT,
             &format!("/v1/auth/{agent}"),
-            Some(&agentd_api::AuthUpdate {
+            Some(&fortling_api::AuthUpdate {
                 credential: Some(credential),
                 value,
             }),
@@ -422,7 +428,7 @@ async fn session_log(
     let filter = category.map(|c| format!("&type={c}")).unwrap_or_default();
     client()?
         .expect::<(), _>(
-            agentd_client::Method::GET,
+            fortling_client::Method::GET,
             &format!(
                 "/v1/sessions/{session}/log?tail={}{filter}",
                 tail.unwrap_or(500).min(5000)
@@ -439,12 +445,12 @@ struct AllowPreview {
     host: String,
     /// agent.yaml as it is now; pass back to `allow_host_save`.
     before: String,
-    diff: Vec<agentd_spec::edit::DiffLine>,
+    diff: Vec<fortling_spec::edit::DiffLine>,
 }
 
 fn spec_path_of(repo: &str) -> Result<PathBuf, String> {
     let dir = std::fs::canonicalize(repo).map_err(|e| format!("{repo}: {e}"))?;
-    Ok(dir.join(agentd_spec::SPEC_FILE_NAME))
+    Ok(dir.join(fortling_spec::SPEC_FILE_NAME))
 }
 
 /// "Allow this host": the one-line edit to agent.yaml, for review. Nothing is written.
@@ -457,11 +463,11 @@ fn allow_host_preview(
     let path = spec_path_of(&repo)?;
     let before = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let profile = profile.filter(|p| !p.is_empty());
-    let after = agentd_spec::edit::allow_host(&before, &host, profile.as_deref())
+    let after = fortling_spec::edit::allow_host(&before, &host, profile.as_deref())
         .map_err(|e| e.to_string())?;
     Ok(AllowPreview {
         host: host.trim().trim_end_matches('.').to_ascii_lowercase(),
-        diff: agentd_spec::edit::diff(&before, &after, 2),
+        diff: fortling_spec::edit::diff(&before, &after, 2),
         before,
     })
 }
@@ -477,9 +483,9 @@ fn allow_host_save(
 ) -> Result<(), String> {
     let path = spec_path_of(&repo)?;
     let profile = profile.filter(|p| !p.is_empty());
-    let after = agentd_spec::edit::allow_host(&before, &host, profile.as_deref())
+    let after = fortling_spec::edit::allow_host(&before, &host, profile.as_deref())
         .map_err(|e| e.to_string())?;
-    agentd_client::spec_file::write_if_unchanged(&path, &before, &after)
+    fortling_client::spec_file::write_if_unchanged(&path, &before, &after)
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -501,9 +507,9 @@ struct SettingsView {
 fn settings_load(repo: String, profile: Option<String>) -> Result<SettingsView, String> {
     let path = spec_path_of(&repo)?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let schema = serde_json::from_str(agentd_spec::SCHEMA_JSON).map_err(|e| e.to_string())?;
+    let schema = serde_json::from_str(fortling_spec::SCHEMA_JSON).map_err(|e| e.to_string())?;
     let profile = profile.filter(|p| !p.is_empty());
-    let (file, problem) = match agentd_spec::load::parse_and_validate(&text) {
+    let (file, problem) = match fortling_spec::load::parse_and_validate(&text) {
         Ok(f) => (Some(f.raw), None),
         Err(e) => (None, Some(e.to_string())),
     };
@@ -521,18 +527,18 @@ fn settings_load(repo: String, profile: Option<String>) -> Result<SettingsView, 
 
 #[derive(Serialize)]
 struct SettingsPreview {
-    diff: Vec<agentd_spec::edit::DiffLine>,
+    diff: Vec<fortling_spec::edit::DiffLine>,
 }
 
 /// The agent.yaml diff `changes` would make to `before`. Nothing is written.
 #[tauri::command]
 fn settings_preview(
     before: String,
-    changes: Vec<agentd_spec::settings::Change>,
+    changes: Vec<fortling_spec::settings::Change>,
 ) -> Result<SettingsPreview, String> {
-    let after = agentd_spec::settings::apply(&before, &changes).map_err(|e| e.to_string())?;
+    let after = fortling_spec::settings::apply(&before, &changes).map_err(|e| e.to_string())?;
     Ok(SettingsPreview {
-        diff: agentd_spec::edit::diff(&before, &after, 2),
+        diff: fortling_spec::edit::diff(&before, &after, 2),
     })
 }
 
@@ -542,16 +548,16 @@ fn settings_preview(
 fn settings_save(
     repo: String,
     before: String,
-    changes: Vec<agentd_spec::settings::Change>,
+    changes: Vec<fortling_spec::settings::Change>,
 ) -> Result<(), String> {
     let path = spec_path_of(&repo)?;
-    let after = agentd_spec::settings::apply(&before, &changes).map_err(|e| e.to_string())?;
-    agentd_client::spec_file::write_if_unchanged(&path, &before, &after)
+    let after = fortling_spec::settings::apply(&before, &changes).map_err(|e| e.to_string())?;
+    fortling_client::spec_file::write_if_unchanged(&path, &before, &after)
         .map_err(|e| format!("{e:#}"))
 }
 
 fn client() -> Result<Client, String> {
-    agentd_client::paths::socket()
+    fortling_client::paths::socket()
         .map(Client::new)
         .map_err(|e| format!("{e:#}"))
 }
@@ -572,7 +578,7 @@ enum OpenResult {
     },
 }
 
-/// `agentd up` for a repository folder.
+/// `fortling up` for a repository folder.
 #[tauri::command]
 async fn open_repo(
     repo: String,
@@ -580,12 +586,12 @@ async fn open_repo(
     approve: Option<String>,
 ) -> Result<OpenResult, String> {
     let dir = std::fs::canonicalize(&repo).map_err(|e| format!("{repo}: {e}"))?;
-    let spec_path = dir.join(agentd_spec::SPEC_FILE_NAME);
+    let spec_path = dir.join(fortling_spec::SPEC_FILE_NAME);
     if !spec_path.is_file() {
         return Err(format!(
-            "{} has no {}: run `agentd init` there first",
+            "{} has no {}: run `fortling init` there first",
             dir.display(),
-            agentd_spec::SPEC_FILE_NAME
+            fortling_spec::SPEC_FILE_NAME
         ));
     }
     let req = UpRequest {
@@ -594,7 +600,7 @@ async fn open_repo(
         approve,
     };
     let reply = client()?
-        .call::<_, UpResponse>(agentd_client::Method::POST, "/v1/up", Some(&req))
+        .call::<_, UpResponse>(fortling_client::Method::POST, "/v1/up", Some(&req))
         .await
         .map_err(|e| format!("{e:#}"))?;
     match reply {
@@ -823,7 +829,7 @@ pub fn run() {
             preview_open_external,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running agentd app");
+        .expect("error while running fortling app");
 }
 
 #[cfg(test)]

@@ -20,208 +20,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agentd"
-version = "0.1.0"
-dependencies = [
- "agentd-api",
- "agentd-catalog",
- "agentd-client",
- "agentd-driver",
- "agentd-driver-docker",
- "agentd-driver-fake",
- "agentd-policy",
- "agentd-proxy",
- "agentd-secrets",
- "agentd-spec",
- "anyhow",
- "axum",
- "base64 0.23.1",
- "bytes",
- "clap",
- "crossterm",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
- "jsonschema",
- "libc",
- "notify",
- "rcgen",
- "rpassword",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite 0.30.0",
- "tracing",
- "tracing-subscriber",
- "webpki-root-certs",
-]
-
-[[package]]
-name = "agentd-api"
-version = "0.1.0"
-dependencies = [
- "agentd-driver",
- "agentd-policy",
- "serde",
- "serde_json",
- "sha2 0.11.0",
-]
-
-[[package]]
-name = "agentd-app"
-version = "0.1.0"
-dependencies = [
- "agentd-api",
- "agentd-client",
- "agentd-spec",
- "base64 0.23.1",
- "futures-util",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tokio",
- "tokio-tungstenite 0.30.0",
-]
-
-[[package]]
-name = "agentd-catalog"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "ring",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "agentd-client"
-version = "0.1.0"
-dependencies = [
- "agentd-api",
- "anyhow",
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-util",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite 0.30.0",
-]
-
-[[package]]
-name = "agentd-driver"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "futures-core",
- "futures-util",
- "serde",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "agentd-driver-docker"
-version = "0.1.0"
-dependencies = [
- "agentd-driver",
- "async-trait",
- "bollard",
- "bytes",
- "futures-util",
- "tar",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "agentd-driver-fake"
-version = "0.1.0"
-dependencies = [
- "agentd-driver",
- "async-trait",
- "bytes",
- "futures-util",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "agentd-hostmatch"
-version = "0.1.0"
-
-[[package]]
-name = "agentd-policy"
-version = "0.1.0"
-dependencies = [
- "agentd-spec",
- "serde",
-]
-
-[[package]]
-name = "agentd-proxy"
-version = "0.1.0"
-dependencies = [
- "agentd-hostmatch",
- "base64 0.23.1",
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "webpki-roots",
-]
-
-[[package]]
-name = "agentd-relay"
-version = "0.1.0"
-
-[[package]]
-name = "agentd-secrets"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.4.4",
- "keyring",
- "security-framework 3.7.0",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "agentd-spec"
-version = "0.1.0"
-dependencies = [
- "agentd-catalog",
- "agentd-hostmatch",
- "indexmap 2.15.0",
- "jsonschema",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1685,6 +1483,208 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fortling"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "clap",
+ "crossterm",
+ "fortling-api",
+ "fortling-catalog",
+ "fortling-client",
+ "fortling-driver",
+ "fortling-driver-docker",
+ "fortling-driver-fake",
+ "fortling-policy",
+ "fortling-proxy",
+ "fortling-secrets",
+ "fortling-spec",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jsonschema",
+ "libc",
+ "notify",
+ "rcgen",
+ "rpassword",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "webpki-root-certs",
+]
+
+[[package]]
+name = "fortling-api"
+version = "0.1.0"
+dependencies = [
+ "fortling-driver",
+ "fortling-policy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+]
+
+[[package]]
+name = "fortling-app"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "fortling-api",
+ "fortling-client",
+ "fortling-spec",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
+name = "fortling-catalog"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "fortling-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "fortling-api",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
+name = "fortling-driver"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-core",
+ "futures-util",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "fortling-driver-docker"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bollard",
+ "bytes",
+ "fortling-driver",
+ "futures-util",
+ "tar",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "fortling-driver-fake"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "fortling-driver",
+ "futures-util",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "fortling-hostmatch"
+version = "0.1.0"
+
+[[package]]
+name = "fortling-policy"
+version = "0.1.0"
+dependencies = [
+ "fortling-spec",
+ "serde",
+]
+
+[[package]]
+name = "fortling-proxy"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "fortling-hostmatch",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+]
+
+[[package]]
+name = "fortling-relay"
+version = "0.1.0"
+
+[[package]]
+name = "fortling-secrets"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "keyring",
+ "security-framework 3.7.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "fortling-spec"
+version = "0.1.0"
+dependencies = [
+ "fortling-catalog",
+ "fortling-hostmatch",
+ "indexmap 2.15.0",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

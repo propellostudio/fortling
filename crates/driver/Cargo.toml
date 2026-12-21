@@ -1,5 +1,5 @@
 [package]
-name = "agentd-driver"
+name = "fortling-driver"
 description = "Runtime-neutral sandbox driver interface"
 version.workspace = true
 edition.workspace = true

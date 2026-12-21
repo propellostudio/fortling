@@ -3,7 +3,7 @@
 //! Everything above this crate (the daemon, the CLI, the app) talks to sandboxes
 //! only through [`SandboxDriver`]. This crate must never depend on a runtime
 //! library (`bollard`, a VM SDK, ...): those live in `driver-*` crates, and only
-//! the `agentd` binary wires them into a [`Registry`].
+//! the `fortling` binary wires them into a [`Registry`].
 //!
 //! Types here describe *what* a sandbox is (image, mounts, limits, isolation
 //! tier), never *how* a particular runtime provides it.
@@ -24,19 +24,19 @@ pub mod ports;
 
 pub use ports::{ListeningPort, parse_proc_net_tcp};
 
-/// Where drivers put agentd's port relay inside sandboxes that have a
-/// [`SandboxSpec::helper_image`]. Usage: `agentd-relay <port>`; it pipes
+/// Where drivers put fortling's port relay inside sandboxes that have a
+/// [`SandboxSpec::helper_image`]. Usage: `fortling-relay <port>`; it pipes
 /// stdin/stdout to that port on the sandbox's loopback.
-pub const RELAY_PATH: &str = "/opt/agentd/agentd-relay";
+pub const RELAY_PATH: &str = "/opt/fortling/fortling-relay";
 
-/// Label every driver must attach to sandboxes it creates for agentd, holding the
+/// Label every driver must attach to sandboxes it creates for fortling, holding the
 /// session id. `list` filters on it.
-pub const LABEL_SESSION: &str = "dev.agentd.session";
+pub const LABEL_SESSION: &str = "dev.fortling.session";
 /// Label holding the digest of the spec the sandbox was created from.
-pub const LABEL_SPEC_DIGEST: &str = "dev.agentd.spec-digest";
+pub const LABEL_SPEC_DIGEST: &str = "dev.fortling.spec-digest";
 /// Label on helper resources (proxy, networks) naming the sandbox they serve.
 /// Helpers never carry [`LABEL_SESSION`], so `list` does not return them.
-pub const LABEL_OWNER: &str = "dev.agentd.owner";
+pub const LABEL_OWNER: &str = "dev.fortling.owner";
 
 pub type Result<T, E = DriverError> = std::result::Result<T, E>;
 
@@ -95,7 +95,7 @@ pub struct Mount {
     pub readonly: bool,
 }
 
-/// A named volume owned by agentd (per-repo caches and agent home). Created on
+/// A named volume owned by fortling (per-repo caches and agent home). Created on
 /// first use, labelled with the session, owned by the sandbox user, and kept
 /// when the sandbox is destroyed ([`SandboxDriver::remove_volumes`] deletes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,7 +127,7 @@ pub struct Tmpfs {
 pub enum NetworkSpec {
     /// No network interfaces beyond loopback.
     None,
-    /// The sandbox's only route out is an egress proxy (`agentd-proxy`) that the
+    /// The sandbox's only route out is an egress proxy (`fortling-proxy`) that the
     /// driver runs beside it. The driver must guarantee:
     /// - the sandbox can reach nothing but the proxy (no other route, no host);
     /// - the sandbox's DNS resolver is the proxy;
@@ -138,7 +138,7 @@ pub enum NetworkSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxySpec {
-    /// Runtime artefact that runs `agentd-proxy` (for Docker, a local image).
+    /// Runtime artefact that runs `fortling-proxy` (for Docker, a local image).
     pub image: String,
     /// Host directory the driver may write per-sandbox files to (e.g. resolv.conf).
     pub scratch_dir: PathBuf,
@@ -165,12 +165,12 @@ pub struct SandboxSpec {
     pub name: String,
     /// Image reference understood by the driver.
     pub image: String,
-    /// Local image holding agentd's helper binaries (the port relay at
-    /// `/agentd-relay`). The driver copies them into the sandbox at creation, at
+    /// Local image holding fortling's helper binaries (the port relay at
+    /// `/fortling-relay`). The driver copies them into the sandbox at creation, at
     /// [`RELAY_PATH`], owned by root. `None`: no previews.
     #[serde(default)]
     pub helper_image: Option<String>,
-    /// The image is built on this machine (agentd's catalog): never pull it, since
+    /// The image is built on this machine (fortling's catalog): never pull it, since
     /// a registry name could be squatted. Missing means "build it".
     #[serde(default)]
     pub local_image: bool,
@@ -361,7 +361,7 @@ pub trait SandboxDriver: Send + Sync {
     async fn destroy(&self, name: &str) -> Result<()>;
 
     async fn inspect(&self, name: &str) -> Result<Option<SandboxInfo>>;
-    /// Sandboxes this driver created for agentd (carrying [`LABEL_SESSION`]).
+    /// Sandboxes this driver created for fortling (carrying [`LABEL_SESSION`]).
     async fn list(&self) -> Result<Vec<SandboxInfo>>;
 
     /// Change limits in place, without restarting.
@@ -379,7 +379,7 @@ pub trait SandboxDriver: Send + Sync {
     }
 
     /// Run `cmd` once in a throwaway container of `image` (non-root, with
-    /// network, no mounts) and return its stdout. For agentd's own lookups
+    /// network, no mounts) and return its stdout. For fortling's own lookups
     /// (`npm view ...`), never for agent code.
     async fn run_tool(&self, _image: &str, _cmd: Vec<String>) -> Result<String> {
         Err(self.unsupported("run_tool"))

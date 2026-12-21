@@ -23,7 +23,7 @@ pub fn write_if_unchanged(path: &Path, before: &str, after: &str) -> Result<()> 
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "agent.yaml".into());
-    let tmp = path.with_file_name(format!(".{name}.agentd-tmp"));
+    let tmp = path.with_file_name(format!(".{name}.fortling-tmp"));
     std::fs::write(&tmp, after).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode & 0o777))?;
     std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
@@ -36,7 +36,7 @@ mod tests {
 
     #[test]
     fn writes_only_over_what_was_shown() {
-        let dir = std::env::temp_dir().join(format!("agentd-spec-file-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fortling-spec-file-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("agent.yaml");
         std::fs::write(&p, "a\n").unwrap();

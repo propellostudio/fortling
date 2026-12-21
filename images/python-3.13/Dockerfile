@@ -1,5 +1,5 @@
-# agentd catalog image `base/python-3.13`: Python 3.13, plus Node.js 24 (agent
-# CLIs are npm packages) and common tools. Embedded in agentd and built by the
+# fortling catalog image `base/python-3.13`: Python 3.13, plus Node.js 24 (agent
+# CLIs are npm packages) and common tools. Embedded in fortling and built by the
 # daemon on first use (never pulled); see images/node-24/Dockerfile.
 
 FROM docker.io/library/node:24-bookworm-slim AS node
@@ -22,4 +22,4 @@ ENV DISABLE_AUTOUPDATER=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-LABEL dev.agentd.catalog="python-3.13"
+LABEL dev.fortling.catalog="python-3.13"

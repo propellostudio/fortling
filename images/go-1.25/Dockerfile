@@ -1,5 +1,5 @@
-# agentd catalog image `base/go-1.25`: Go 1.25, plus Node.js 24 (agent CLIs are
-# npm packages) and common tools. Embedded in agentd and built by the daemon on
+# fortling catalog image `base/go-1.25`: Go 1.25, plus Node.js 24 (agent CLIs are
+# npm packages) and common tools. Embedded in fortling and built by the daemon on
 # first use (never pulled); see images/node-24/Dockerfile.
 
 FROM docker.io/library/node:24-bookworm-slim AS node
@@ -22,4 +22,4 @@ ENV DISABLE_AUTOUPDATER=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false \
     GOTOOLCHAIN=local
 
-LABEL dev.agentd.catalog="go-1.25"
+LABEL dev.fortling.catalog="go-1.25"

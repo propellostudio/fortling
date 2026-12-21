@@ -1,5 +1,5 @@
 //! Client side of the daemon API: HTTP/JSON and WebSocket over the Unix socket.
-//! Shared by the `agentd` CLI and the desktop app.
+//! Shared by the `fortling` CLI and the desktop app.
 
 pub mod paths;
 pub mod spec_file;
@@ -8,9 +8,9 @@ pub use hyper::{Method, StatusCode};
 
 use std::path::{Path, PathBuf};
 
-use agentd_api::ErrorBody;
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
+use fortling_api::ErrorBody;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
@@ -42,7 +42,7 @@ impl Client {
     async fn connect(&self) -> Result<UnixStream> {
         UnixStream::connect(&self.socket).await.with_context(|| {
             format!(
-                "cannot reach the agentd daemon at {} (start it with `agentd daemon`)",
+                "cannot reach the fortling daemon at {} (start it with `fortling daemon`)",
                 self.socket.display()
             )
         })
@@ -67,7 +67,7 @@ impl Client {
         let req = Request::builder()
             .method(method)
             .uri(path)
-            .header("host", "agentd")
+            .header("host", "fortling")
             .header("content-type", "application/json")
             .body(body)?;
         let res = sender.send_request(req).await?;
@@ -103,7 +103,8 @@ impl Client {
         path: &str,
     ) -> Result<tokio_tungstenite::WebSocketStream<UnixStream>> {
         let stream = self.connect().await?;
-        let (ws, _) = tokio_tungstenite::client_async(format!("ws://agentd{path}"), stream).await?;
+        let (ws, _) =
+            tokio_tungstenite::client_async(format!("ws://fortling{path}"), stream).await?;
         Ok(ws)
     }
 }

@@ -1,6 +1,6 @@
-//! `agentd-proxy`: reads config lines on stdin, writes hello/ready/events on stdout.
+//! `fortling-proxy`: reads config lines on stdin, writes hello/ready/events on stdout.
 
-use agentd_proxy::{FromProxy, Proxy, ToProxy, protocol::PROTOCOL};
+use fortling_proxy::{FromProxy, Proxy, ToProxy, protocol::PROTOCOL};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 

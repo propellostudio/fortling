@@ -122,7 +122,7 @@ export interface PreviewList {
 /** One session log entry (daemon `GET /v1/sessions/{id}/log`); fields depend on `kind`. */
 export interface LogEntry {
   ts: number;
-  /** egress, agentd, sandbox (reported from inside the sandbox), workspace */
+  /** egress, fortling, sandbox (reported from inside the sandbox), workspace */
   source: string;
   /** dns, tls, http, warning, command, file */
   kind: string;
@@ -176,7 +176,7 @@ export type MenuAction = "open-project" | "close-project";
 
 export interface Backend {
   repoCheck(repo: string): Promise<RepoCheck>;
-  /** The agent.yaml `agentd init` would write (`agent` null: the default agent). Nothing is written. */
+  /** The agent.yaml `fortling init` would write (`agent` null: the default agent). Nothing is written. */
   initPreview(repo: string, agent: string | null): Promise<InitPreview>;
   /** Write that agent.yaml, if it is still what `text` shows and none exists yet. */
   initSave(repo: string, agent: string, text: string): Promise<void>;
@@ -188,7 +188,7 @@ export interface Backend {
   resolveSpec(repo: string, profile: string | null): Promise<ResolvedView>;
   /** Native folder picker; null if cancelled. */
   pickRepo(): Promise<string | null>;
-  /** `agentd up` for a repo. Pass `approve` (a digest) after the person accepts widening changes. */
+  /** `fortling up` for a repo. Pass `approve` (a digest) after the person accepts widening changes. */
   openRepo(repo: string, profile: string | null, approve: string | null): Promise<OpenResult>;
   /** The session log, newest last (at most `tail` entries). */
   sessionLog(session: string, tail: number, category: LogCategory | null): Promise<LogEntry[]>;

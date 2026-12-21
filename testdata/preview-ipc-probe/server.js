@@ -5,14 +5,14 @@
 //
 // Open the preview of port 4321 in the app. The page shows PASS when it got
 // nothing, and reports to the server, which prints the result here too.
-// No dependencies; not part of agentd.
+// No dependencies; not part of fortling.
 "use strict";
 const http = require("http");
 const PORT = Number(process.env.PORT || 4321);
 
 const page = String.raw`<!doctype html>
 <meta charset="utf-8">
-<title>agentd preview IPC probe</title>
+<title>fortling preview IPC probe</title>
 <style>body{font:14px system-ui;margin:16px}pre{white-space:pre-wrap}.pass{color:#0a0}.fail{color:#c00}</style>
 <h1 id="verdict">running…</h1>
 <pre id="out"></pre>
@@ -133,4 +133,4 @@ http
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
     res.end(page);
   })
-  .listen(PORT, "127.0.0.1", () => console.log("IPC probe on 127.0.0.1:" + PORT + "; open its preview in the agentd app"));
+  .listen(PORT, "127.0.0.1", () => console.log("IPC probe on 127.0.0.1:" + PORT + "; open its preview in the fortling app"));

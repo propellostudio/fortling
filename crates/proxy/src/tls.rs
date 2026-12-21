@@ -33,7 +33,7 @@ pub fn generate_ca(common_name: &str) -> Result<Ca, String> {
     let mut params = CertificateParams::default();
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, common_name);
-    dn.push(DnType::OrganizationName, "agentd sandbox");
+    dn.push(DnType::OrganizationName, "fortling sandbox");
     params.distinguished_name = dn;
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];

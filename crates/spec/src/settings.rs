@@ -8,7 +8,7 @@
 //! - a block list keeps the lines (and comments) of the items that stay,
 //!   drops removed ones and adds new ones after the last item;
 //! - a missing field is added under its parent, or replaces a commented-out
-//!   template line for it (`# isolation: container  # ...` in `agentd init`'s
+//!   template line for it (`# isolation: container  # ...` in `fortling init`'s
 //!   file), keeping that line's trailing comment;
 //! - a removed field takes its lines with it; a section left empty becomes
 //!   `{}` so the comments under it stay;
@@ -661,7 +661,7 @@ mod tests {
                 set("runtime.resources.timeout", json!("8h")),
                 set(
                     "secrets.NPM_TOKEN",
-                    json!({"from": "keychain://agentd/npm-token", "hosts": ["registry.npmjs.org"]}),
+                    json!({"from": "keychain://fortling/npm-token", "hosts": ["registry.npmjs.org"]}),
                 ),
             ],
         )

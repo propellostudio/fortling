@@ -21,9 +21,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use agentd_driver::*;
 use async_trait::async_trait;
 use bytes::Bytes;
+use fortling_driver::*;
 use futures_util::StreamExt;
 use futures_util::stream;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -48,7 +48,7 @@ struct Sandbox {
     spec: SandboxSpec,
     info: SandboxInfo,
     listening: Vec<ListeningPort>,
-    /// Commands "run by bash" in the sandbox, as agentd's hook would note
+    /// Commands "run by bash" in the sandbox, as fortling's hook would note
     /// them: (unix micros, cwd, command).
     noted: Vec<(u64, String, String)>,
 }
@@ -212,8 +212,8 @@ impl FakeDriver {
             .ok_or_else(|| DriverError::NotFound(name.into()))
     }
 
-    /// Pretend bash ran `cmd` in `cwd` inside the sandbox, so agentd's
-    /// command collector finds it (as `/tmp/.agentd-commands/*.cmd`).
+    /// Pretend bash ran `cmd` in `cwd` inside the sandbox, so fortling's
+    /// command collector finds it (as `/tmp/.fortling-commands/*.cmd`).
     pub fn note_command(&self, name: &str, cwd: &str, cmd: &str) {
         let micros = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -413,7 +413,7 @@ impl SandboxDriver for FakeDriver {
             )));
         }
         let mut args: Vec<&str> = req.cmd.iter().map(String::as_str).collect();
-        // `sh -c '<script ending in exec "$@">' NAME cmd...` (agentd's agent
+        // `sh -c '<script ending in exec "$@">' NAME cmd...` (fortling's agent
         // wrapper): run cmd.
         if let ["sh", "-c", script, _name, ..] = args.as_slice()
             && script.trim_end().ends_with(r#"exec "$@""#)
@@ -422,9 +422,9 @@ impl SandboxDriver for FakeDriver {
         }
         let control = Arc::new(FakeControl::default());
 
-        // agentd's command collector: hand over (and forget) noted commands.
+        // fortling's command collector: hand over (and forget) noted commands.
         if let ["sh", "-c", script] = args.as_slice()
-            && script.contains(".agentd-commands")
+            && script.contains(".fortling-commands")
         {
             let noted = self.with(name, |s| std::mem::take(&mut s.noted))?;
             let out: String = noted

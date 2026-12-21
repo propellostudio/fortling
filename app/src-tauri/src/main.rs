@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    agentd_app_lib::run()
+    fortling_app_lib::run()
 }

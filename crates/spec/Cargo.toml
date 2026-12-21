@@ -1,5 +1,5 @@
 [package]
-name = "agentd-spec"
+name = "fortling-spec"
 description = "agent.yaml: schema validation, layered merge with provenance, typed model, repo detection"
 version.workspace = true
 edition.workspace = true
@@ -15,8 +15,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 serde_yaml_ng = "0.10.0"
 thiserror = "2.0.21"
-agentd-hostmatch.workspace = true
-agentd-catalog.workspace = true
+fortling-hostmatch.workspace = true
+fortling-catalog.workspace = true
 
 [dev-dependencies]
 tempfile = "3.27.0"

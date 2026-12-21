@@ -14,7 +14,7 @@
           "id": "subscription",
           "label": "Claude subscription",
           "env": "CLAUDE_CODE_OAUTH_TOKEN",
-          "keychain": "keychain://agentd/claude-oauth-token",
+          "keychain": "keychain://fortling/claude-oauth-token",
           "how": "Run `claude setup-token` in a terminal on this computer and paste the token it prints.",
           "hosts": ["api.anthropic.com"]
         },
@@ -22,7 +22,7 @@
           "id": "api-key",
           "label": "Anthropic API key",
           "env": "ANTHROPIC_API_KEY",
-          "keychain": "keychain://agentd/anthropic-api-key",
+          "keychain": "keychain://fortling/anthropic-api-key",
           "how": "Create a key at console.anthropic.com and paste it.",
           "hosts": ["api.anthropic.com"]
         }
@@ -38,7 +38,7 @@
           "id": "api-key",
           "label": "OpenAI API key",
           "env": "OPENAI_API_KEY",
-          "keychain": "keychain://agentd/openai-api-key",
+          "keychain": "keychain://fortling/openai-api-key",
           "how": "Create a key at platform.openai.com and paste it.",
           "hosts": ["api.openai.com"]
         }
@@ -54,7 +54,7 @@
           "id": "api-key",
           "label": "Gemini API key",
           "env": "GEMINI_API_KEY",
-          "keychain": "keychain://agentd/gemini-api-key",
+          "keychain": "keychain://fortling/gemini-api-key",
           "how": "Create a key at aistudio.google.com and paste it.",
           "hosts": ["generativelanguage.googleapis.com"]
         }
@@ -70,7 +70,7 @@
           "id": "api-key",
           "label": "Anthropic API key",
           "env": "ANTHROPIC_API_KEY",
-          "keychain": "keychain://agentd/anthropic-api-key",
+          "keychain": "keychain://fortling/anthropic-api-key",
           "how": "Create a key at console.anthropic.com and paste it.",
           "hosts": ["api.anthropic.com"]
         }

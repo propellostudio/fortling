@@ -13,12 +13,12 @@
 //! ## Proxied networking
 //!
 //! ```text
-//!  sandbox ──(<name>-net: internal, no host address)── <name>-proxy ──(agentd-egress)── internet
+//!  sandbox ──(<name>-net: internal, no host address)── <name>-proxy ──(fortling-egress)── internet
 //! ```
 //!
 //! - `<name>-net` is an `internal` bridge (no route out) with no IPv4 address on
 //!   the host side, so the sandbox cannot reach the host through it either.
-//! - The proxy container sits on `<name>-net` and on `agentd-egress`, a normal
+//! - The proxy container sits on `<name>-net` and on `fortling-egress`, a normal
 //!   bridge with inter-container traffic disabled (proxies cannot reach each other).
 //! - The sandbox's `/etc/resolv.conf` is a read-only file naming the proxy, and
 //!   Docker's own resolver (127.0.0.11) is told to forward to the proxy too, so no
@@ -37,7 +37,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use agentd_driver::*;
 use async_trait::async_trait;
 use bollard::Docker;
 use bollard::exec::{StartExecOptions, StartExecResults};
@@ -52,17 +51,18 @@ use bollard::query_parameters::{
     ListVolumesOptions, LogsOptions, RemoveContainerOptions, RemoveVolumeOptions,
     ResizeExecOptions, StopContainerOptions, UploadToContainerOptions, WaitContainerOptions,
 };
+use fortling_driver::*;
 use futures_util::{StreamExt, TryStreamExt};
 
 pub const NAME: &str = "docker";
 const GVISOR_RUNTIME: &str = "runsc";
 const STOP_TIMEOUT_SECS: i32 = 5;
 /// Shared network the proxies reach the internet through.
-pub const EGRESS_NETWORK: &str = "agentd-egress";
+pub const EGRESS_NETWORK: &str = "fortling-egress";
 /// The proxy runs as this unprivileged user (distroless "nonroot").
 const PROXY_USER: &str = "65532:65532";
 const RESOLV_CONF: &str = "/etc/resolv.conf";
-const LABEL_ROLE: &str = "dev.agentd.role";
+const LABEL_ROLE: &str = "dev.fortling.role";
 
 pub fn proxy_name(sandbox: &str) -> String {
     format!("{sandbox}-proxy")
@@ -277,7 +277,7 @@ fn resolv_conf(ip: Option<IpAddr>) -> String {
         .map(|i| i.to_string())
         .unwrap_or_else(|| "127.0.0.1".into());
     format!(
-        "# Written by agentd: the egress proxy is the only resolver.\nnameserver {ns}\noptions timeout:2 attempts:2\n"
+        "# Written by fortling: the egress proxy is the only resolver.\nnameserver {ns}\noptions timeout:2 attempts:2\n"
     )
 }
 
@@ -330,7 +330,7 @@ pub fn proxy_body(sandbox: &SandboxSpec, proxy: &ProxySpec) -> ContainerCreateBo
     ContainerCreateBody {
         image: Some(proxy.image.clone()),
         user: Some(PROXY_USER.into()),
-        hostname: Some("agentd-proxy".into()),
+        hostname: Some("fortling-proxy".into()),
         labels: Some(HashMap::from([
             (LABEL_OWNER.to_string(), sandbox.name.clone()),
             (LABEL_ROLE.to_string(), "proxy".to_string()),
@@ -644,7 +644,7 @@ impl DockerDriver {
             }),
             ..Default::default()
         };
-        let r = self.run_once("agentd-volume-init", body).await;
+        let r = self.run_once("fortling-volume-init", body).await;
         match r {
             Ok((0, _, _)) => Ok(()),
             other => {
@@ -680,12 +680,12 @@ impl DockerDriver {
             .is_err()
         {
             return Err(DriverError::Unavailable(format!(
-                "agentd helper image '{image}' is not present in the Docker engine; build it with scripts/build-images.sh"
+                "fortling helper image '{image}' is not present in the Docker engine; build it with scripts/build-images.sh"
             )));
         }
         // Read the file out of a container that is created but never started.
         let tmp = format!(
-            "agentd-relay-extract-{}",
+            "fortling-relay-extract-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos())
@@ -715,7 +715,7 @@ impl DockerDriver {
             .download_from_container(
                 &tmp,
                 Some(DownloadFromContainerOptions {
-                    path: "/agentd-relay".into(),
+                    path: "/fortling-relay".into(),
                 }),
             )
             .try_collect()
@@ -1178,7 +1178,7 @@ impl SandboxDriver for DockerDriver {
             }),
             ..Default::default()
         };
-        let (code, out, err) = self.run_once("agentd-tool", body).await?;
+        let (code, out, err) = self.run_once("fortling-tool", body).await?;
         if code != 0 {
             return Err(DriverError::Runtime(format!(
                 "{} exited {code}: {}",
@@ -1297,7 +1297,7 @@ impl ExecControl for DockerExec {
 
 /// Parse Docker's RFC 3339 timestamps (`2026-12-17T10:00:00.123456789Z`). Returns
 /// `None` for Docker's zero time (`0001-01-01T00:00:00Z`) and anything unparsable.
-/// The `agentd-relay` file from a `GET /containers/{id}/archive` tarball.
+/// The `fortling-relay` file from a `GET /containers/{id}/archive` tarball.
 fn relay_from_archive(archive: &[u8]) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut ar = tar::Archive::new(archive);
@@ -1310,7 +1310,7 @@ fn relay_from_archive(archive: &[u8]) -> Result<Vec<u8>> {
         let is_relay = entry
             .path()
             .ok()
-            .is_some_and(|p| p.file_name().is_some_and(|n| n == "agentd-relay"));
+            .is_some_and(|p| p.file_name().is_some_and(|n| n == "fortling-relay"));
         if is_relay && entry.header().entry_type().is_file() {
             let mut data = Vec::new();
             entry
@@ -1320,7 +1320,7 @@ fn relay_from_archive(archive: &[u8]) -> Result<Vec<u8>> {
         }
     }
     Err(DriverError::Runtime(
-        "the helper image has no /agentd-relay: rebuild it with scripts/build-images.sh".into(),
+        "the helper image has no /fortling-relay: rebuild it with scripts/build-images.sh".into(),
     ))
 }
 
@@ -1423,14 +1423,17 @@ mod tests {
             assert_eq!(h.mode().unwrap(), 0o755);
             seen.push(e.path().unwrap().display().to_string());
         }
-        assert_eq!(seen, ["opt/", "opt/agentd/", "opt/agentd/agentd-relay"]);
-        // What the engine returns for GET /archive?path=/agentd-relay: one file.
+        assert_eq!(
+            seen,
+            ["opt/", "opt/fortling/", "opt/fortling/fortling-relay"]
+        );
+        // What the engine returns for GET /archive?path=/fortling-relay: one file.
         let mut b = tar::Builder::new(Vec::new());
         let mut h = tar::Header::new_gnu();
         h.set_size(5);
         h.set_mode(0o755);
         h.set_entry_type(tar::EntryType::Regular);
-        b.append_data(&mut h, "agentd-relay", &b"relay"[..])
+        b.append_data(&mut h, "fortling-relay", &b"relay"[..])
             .unwrap();
         let archive = b.into_inner().unwrap();
         assert_eq!(relay_from_archive(&archive).unwrap(), b"relay");
@@ -1442,7 +1445,7 @@ mod tests {
         SandboxSpec {
             local_image: false,
             helper_image: None,
-            name: "agentd-x".into(),
+            name: "fortling-x".into(),
             image: "node:24-bookworm-slim".into(),
             isolation: Isolation::Container,
             resources: Resources {
@@ -1520,14 +1523,14 @@ mod tests {
     fn proxied_sandbox_only_sees_its_network_and_the_proxy_resolver() {
         let mut s = spec();
         let p = ProxySpec {
-            image: "agentd-proxy:0.1.0".into(),
+            image: "fortling-proxy:0.1.0".into(),
             scratch_dir: "/state/x".into(),
         };
         s.network = NetworkSpec::Proxied(p.clone());
         assert!(container_body(&s, None).is_err(), "needs the proxy address");
         let b = container_body(&s, Some("10.9.0.2".parse().unwrap())).unwrap();
         let hc = b.host_config.unwrap();
-        assert_eq!(hc.network_mode.as_deref(), Some("agentd-x-net"));
+        assert_eq!(hc.network_mode.as_deref(), Some("fortling-x-net"));
         assert_eq!(hc.dns, Some(vec!["10.9.0.2".to_string()]));
         let rc = hc
             .mounts
@@ -1563,7 +1566,7 @@ mod tests {
             !labels.contains_key(LABEL_SESSION),
             "list() must not return the proxy"
         );
-        assert_eq!(labels[LABEL_OWNER], "agentd-x");
+        assert_eq!(labels[LABEL_OWNER], "fortling-x");
     }
 
     #[test]

@@ -6,13 +6,13 @@
 //! neutral changes apply directly.
 //!
 //! Egress decisions themselves (host → allow/deny and the rule that decided it)
-//! are made by the proxy, `agentd-proxy::policy`, from the same spec values.
+//! are made by the proxy, `fortling-proxy::policy`, from the same spec values.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
-use agentd_spec::ResolvedSpec;
-use agentd_spec::model::{EgressDefault, Isolation, Preset};
+use fortling_spec::ResolvedSpec;
+use fortling_spec::model::{EgressDefault, Isolation, Preset};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -45,7 +45,7 @@ impl fmt::Display for Change {
 /// otherwise empty file. Anything a repo's agent.yaml grants beyond this needs
 /// approval on first `up`, so a cloned repo cannot silently widen its own sandbox.
 pub fn baseline() -> ResolvedSpec {
-    agentd_spec::resolve("version: 1\n", None)
+    fortling_spec::resolve("version: 1\n", None)
         .expect("baseline spec resolves")
         .1
 }
@@ -348,7 +348,7 @@ mod tests {
     use super::*;
 
     fn spec(yaml: &str) -> ResolvedSpec {
-        agentd_spec::resolve(yaml, None).unwrap().1
+        fortling_spec::resolve(yaml, None).unwrap().1
     }
 
     fn dirs(c: &[Change]) -> Vec<(String, Direction)> {

@@ -21,7 +21,7 @@ const file = {
   agent: { name: "claude-code", command: ["claude"], env: { A: "1" } },
   runtime: { image: "base/node-24", resources: { cpus: 2, memory: "4Gi" } },
   network: { egress: { "allow+": ["github.com"] } },
-  secrets: { NPM_TOKEN: { from: "keychain://agentd/npm", hosts: ["registry.npmjs.org"] } },
+  secrets: { NPM_TOKEN: { from: "keychain://fortling/npm", hosts: ["registry.npmjs.org"] } },
   preview: { ports: "auto" },
   profiles: { ci: { runtime: { isolation: "gvisor" } } },
 };

@@ -81,7 +81,7 @@
         return `${str(e, "method")} ${str(e, "host")}${str(e, "path")}${e.status ? ` → ${e.status}` : ""}${sec}`;
       }
       case "command": {
-        const who = e.source === "sandbox" ? "shell" : e.via === "exec" ? "agentd exec" : "agent";
+        const who = e.source === "sandbox" ? "shell" : e.via === "exec" ? "fortling exec" : "agent";
         const ev = e.event === "started" ? " (started)" : e.event === "exited" ? ` (exited ${e.exit ?? ""})` : "";
         return `${who}: ${str(e, "cmd")}${ev}`;
       }

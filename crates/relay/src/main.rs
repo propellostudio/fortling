@@ -1,8 +1,8 @@
-//! `agentd-relay <port>`: connect to `port` on the sandbox's own loopback
+//! `fortling-relay <port>`: connect to `port` on the sandbox's own loopback
 //! (127.0.0.1, then ::1) and pipe stdin → socket and socket → stdout until both
 //! directions end.
 //!
-//! agentd copies this binary into each sandbox that has previews and runs it with
+//! fortling copies this binary into each sandbox that has previews and runs it with
 //! `exec` once per browser connection, so previews work for servers bound to
 //! loopback only, in sandboxes with no network at all, on any runtime and with
 //! any image. It runs with the sandbox's own privileges and is no more trusted
@@ -13,7 +13,7 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::process::ExitCode;
 use std::time::Duration;
 
-const USAGE: &str = "usage: agentd-relay <port>";
+const USAGE: &str = "usage: fortling-relay <port>";
 
 fn connect(port: u16) -> io::Result<TcpStream> {
     let mut last = None;
@@ -41,7 +41,7 @@ fn main() -> ExitCode {
     let sock = match connect(port) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("agentd-relay: port {port}: {e}");
+            eprintln!("fortling-relay: port {port}: {e}");
             return ExitCode::from(1);
         }
     };
@@ -49,7 +49,7 @@ fn main() -> ExitCode {
     let mut up = match sock.try_clone() {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("agentd-relay: {e}");
+            eprintln!("fortling-relay: {e}");
             return ExitCode::from(1);
         }
     };

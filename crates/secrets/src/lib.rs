@@ -292,11 +292,11 @@ mod tests {
     #[test]
     fn parses_references() {
         assert_eq!(
-            "keychain://agentd/anthropic-api-key"
+            "keychain://fortling/anthropic-api-key"
                 .parse::<SecretRef>()
                 .unwrap(),
             SecretRef::Keychain {
-                service: "agentd".into(),
+                service: "fortling".into(),
                 account: "anthropic-api-key".into()
             }
         );
@@ -323,11 +323,11 @@ mod tests {
     #[test]
     fn env_backend() {
         // SAFETY: test-only, unique variable name.
-        unsafe { std::env::set_var("AGENTD_TEST_SECRET_ENV_BACKEND", "v1") };
-        let r: SecretRef = "env://AGENTD_TEST_SECRET_ENV_BACKEND".parse().unwrap();
+        unsafe { std::env::set_var("FORTLING_TEST_SECRET_ENV_BACKEND", "v1") };
+        let r: SecretRef = "env://FORTLING_TEST_SECRET_ENV_BACKEND".parse().unwrap();
         assert_eq!(SystemStore.get(&r).unwrap().expose(), "v1");
         assert!(matches!(
-            SystemStore.get(&"env://AGENTD_TEST_UNSET_X".parse().unwrap()),
+            SystemStore.get(&"env://FORTLING_TEST_UNSET_X".parse().unwrap()),
             Err(SecretError::NotFound(_))
         ));
         assert!(matches!(
@@ -337,7 +337,7 @@ mod tests {
         assert!(SystemStore.exists(&r).unwrap());
         assert!(
             !SystemStore
-                .exists(&"env://AGENTD_TEST_UNSET_X".parse().unwrap())
+                .exists(&"env://FORTLING_TEST_UNSET_X".parse().unwrap())
                 .unwrap()
         );
         let m = MemoryStore::default();

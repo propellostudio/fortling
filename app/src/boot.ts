@@ -1,5 +1,5 @@
 // Loaded before the app: reports UI errors to the desktop app's terminal
-// (`[agentd ui] ...` in `npm run tauri dev`), since a page that fails to start
+// (`[fortling ui] ...` in `npm run tauri dev`), since a page that fails to start
 // shows nothing but a blank window.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 

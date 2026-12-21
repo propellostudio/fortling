@@ -6,9 +6,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agentd_proxy::protocol::{Ca, Config, Egress, Event, Inject, Listen, Secret};
-use agentd_proxy::{Dialer, Proxy, dns, tls};
 use bytes::Bytes;
+use fortling_proxy::protocol::{Ca, Config, Egress, Event, Inject, Listen, Secret};
+use fortling_proxy::{Dialer, Proxy, dns, tls};
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
@@ -118,7 +118,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 
 
 struct Harness {
     proxy: Arc<Proxy>,
-    bound: agentd_proxy::Bound,
+    bound: fortling_proxy::Bound,
     events: mpsc::UnboundedReceiver<Event>,
     up: Upstream,
     sandbox_ca: Ca,

@@ -1,13 +1,13 @@
-//! The agent catalog (M5.6): what agentd knows about each agent CLI, as data.
+//! The agent catalog (M5.6): what fortling knows about each agent CLI, as data.
 //!
 //! One entry per agent holds everything that used to be compiled in three
-//! places: what `agentd init` writes (`command`, `env`), how the CLI layer is
+//! places: what `fortling init` writes (`command`, `env`), how the CLI layer is
 //! installed (`npm`, `bin`), and how the agent signs in (`credentials`, each
 //! with the only `hosts` its value is ever sent to) plus the hosts it needs to
 //! start without the credential (`egress`).
 //!
 //! Where the effective catalog comes from ([`Store::load`]):
-//! 1. the built-in catalog compiled into agentd (`catalog/agents.json`);
+//! 1. the built-in catalog compiled into fortling (`catalog/agents.json`);
 //! 2. replaced by an installed update if that update is signed by a trusted key
 //!    and has a higher `serial` ([`Store::install`] refuses anything else, and
 //!    a file that no longer verifies on load is ignored with a warning);
@@ -15,7 +15,7 @@
 //!
 //! The catalog does not decide on its own where a user's credential goes:
 //! hosts not in the built-in catalog need the user's approval first (see
-//! `agentd_spec::auth`).
+//! `fortling_spec::auth`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -25,10 +25,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
 
-/// The catalog shipped with this agentd.
+/// The catalog shipped with this fortling.
 pub const BUILTIN_JSON: &str = include_str!("../../../catalog/agents.json");
 
-/// The catalog format this agentd understands.
+/// The catalog format this fortling understands.
 pub const FORMAT: u32 = 1;
 
 /// Ed25519 public keys (base64, 32 bytes) whose signatures make a catalog
@@ -51,7 +51,7 @@ fn err<T>(msg: impl Into<String>) -> Result<T, Error> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {
-    /// Format version; agentd refuses formats it does not know.
+    /// Format version; fortling refuses formats it does not know.
     pub format: u32,
     /// Increases with every published catalog; an update must be newer.
     pub serial: u64,
@@ -64,9 +64,9 @@ pub struct Catalog {
 pub struct Agent {
     /// Shown in the app, e.g. "Claude Code".
     pub label: String,
-    /// What `agentd init` writes as `agent.command`.
+    /// What `fortling init` writes as `agent.command`.
     pub command: Vec<String>,
-    /// Plain env vars `agentd init` writes (e.g. to stop telemetry).
+    /// Plain env vars `fortling init` writes (e.g. to stop telemetry).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// npm package installed as the agent's CLI layer.
@@ -89,7 +89,7 @@ pub struct Credential {
     pub label: String,
     /// The variable the agent reads (holds a placeholder in the sandbox).
     pub env: String,
-    /// Where the real value is stored: `keychain://agentd/<name>`.
+    /// Where the real value is stored: `keychain://fortling/<name>`.
     pub keychain: String,
     /// How to obtain it, shown next to the paste field.
     pub how: String,
@@ -117,7 +117,7 @@ impl Catalog {
     pub fn validate(&self) -> Result<(), Error> {
         if self.format != FORMAT {
             return err(format!(
-                "catalog format {} is not supported by this agentd (it reads format {FORMAT}); update agentd",
+                "catalog format {} is not supported by this fortling (it reads format {FORMAT}); update fortling",
                 self.format
             ));
         }
@@ -142,7 +142,7 @@ impl Catalog {
     }
 }
 
-/// The catalog compiled into this agentd. Trusted without a signature.
+/// The catalog compiled into this fortling. Trusted without a signature.
 pub fn builtin() -> &'static Catalog {
     static B: OnceLock<Catalog> = OnceLock::new();
     B.get_or_init(|| Catalog::parse(BUILTIN_JSON.as_bytes()).expect("built-in catalog is valid"))
@@ -290,9 +290,12 @@ impl Agent {
             if !valid_env_name(&c.env) {
                 return err(at("env is not a variable name"));
             }
-            let item = c.keychain.strip_prefix("keychain://agentd/").unwrap_or("");
+            let item = c
+                .keychain
+                .strip_prefix("keychain://fortling/")
+                .unwrap_or("");
             if !valid_bin(item) {
-                return err(at("keychain must be keychain://agentd/<name>"));
+                return err(at("keychain must be keychain://fortling/<name>"));
             }
             hosts(&at("hosts"), &c.hosts, true)?;
         }
@@ -318,7 +321,7 @@ pub fn verify(bytes: &[u8], signature: &str, keys: &[[u8; 32]]) -> Result<(), Er
         .map_err(|_| Error("signature is not base64".into()))?;
     if keys.is_empty() {
         return err(
-            "this agentd trusts no catalog signing key yet, so it accepts no catalog updates (docs/CATALOG.md)",
+            "this fortling trusts no catalog signing key yet, so it accepts no catalog updates (docs/CATALOG.md)",
         );
     }
     let ok = keys.iter().any(|k| {
@@ -364,7 +367,7 @@ pub fn public_key(pkcs8: &[u8]) -> Result<String, Error> {
     Ok(B64.encode(pair.public_key().as_ref()))
 }
 
-// ---- the store in agentd's state directory ----------------------------------
+// ---- the store in fortling's state directory ----------------------------------
 
 /// An installed update as stored: the exact signed bytes and their signature,
 /// in one file so they are replaced together.
@@ -415,7 +418,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// The catalog files under agentd's state directory, trusting the built-in keys.
+    /// The catalog files under fortling's state directory, trusting the built-in keys.
     pub fn new(state_dir: &Path) -> Self {
         Self::with_keys(state_dir, vec![])
     }
@@ -620,7 +623,7 @@ mod tests {
         );
         assert_eq!(b.agents["claude-code"].npm, "@anthropic-ai/claude-code");
         assert_eq!(
-            b.hosts_for_keychain("keychain://agentd/anthropic-api-key"),
+            b.hosts_for_keychain("keychain://fortling/anthropic-api-key"),
             BTreeSet::from(["api.anthropic.com".to_string()])
         );
         assert_eq!(

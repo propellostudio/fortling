@@ -6,8 +6,8 @@ those lists and from trying the MVP.
 
 ## Project setup
 
-- [ ] **Project URL.** The schema's `$id` (`https://agentd.dev/schema/agent.schema.json`)
-      and the app identifier (`dev.agentd.app`) use a placeholder domain.
+- [ ] **Project URL.** The schema's `$id` (`https://fortling.dev/schema/agent.schema.json`)
+      and the app identifier (`dev.fortling.app`) use a placeholder domain.
       Replace them with the project's URL once there is one.
 - [ ] **CI on GitHub.** Get `.github/workflows/ci.yml` green, including the Docker
       job (it installs gVisor on the runner).
@@ -48,7 +48,7 @@ those lists and from trying the MVP.
       CLI has both).
 - [ ] **Catalog key rotation and revocation** beyond shipping a new release.
 - [ ] **Garbage-collect old agent layers** (today: `docker image prune` with
-      the `dev.agentd.agent` label).
+      the `dev.fortling.agent` label).
 - [ ] **Persist the preview host-rewrite toggle** in `preview.ports[].rewriteHost`;
       it resets when the daemon restarts.
 - [ ] **Activity log coverage:** shell commands come from a bash hook inside

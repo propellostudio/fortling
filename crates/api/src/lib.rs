@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub use agentd_driver::TermSize;
-pub use agentd_policy::{Change, Direction};
+pub use fortling_driver::TermSize;
+pub use fortling_policy::{Change, Direction};
 
 pub const API_VERSION: &str = "v1";
 
@@ -43,7 +43,7 @@ pub struct Version {
     pub preview_port: Option<u16>,
 }
 
-/// An agent CLI agentd can install (`GET /v1/agents`).
+/// An agent CLI fortling can install (`GET /v1/agents`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentInfo {
     /// `agent.name`, e.g. `claude-code`.
@@ -99,7 +99,7 @@ pub struct AgentAuthStatus {
     /// Hosts the selected (else the first) credential is sent to, and only these.
     pub hosts: Vec<String>,
     /// Hosts an agent catalog update adds for the selected credential; they
-    /// are not used until approved at `agentd up` (or by connecting again).
+    /// are not used until approved at `fortling up` (or by connecting again).
     #[serde(default)]
     pub pending_hosts: Vec<String>,
 }
@@ -196,7 +196,7 @@ pub struct SessionStatus {
     /// Runtime id of the sandbox (changes when it is recreated).
     pub sandbox_id: Option<String>,
     pub image: String,
-    /// `agent.name` and the CLI version installed in the image (if agentd
+    /// `agent.name` and the CLI version installed in the image (if fortling
     /// installed one).
     #[serde(default)]
     pub agent: String,
@@ -228,9 +228,9 @@ pub struct Pending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PendingReason {
-    /// Widens access; run `agentd up` to review and approve.
+    /// Widens access; run `fortling up` to review and approve.
     NeedsApproval,
-    /// Needs the sandbox recreated; run `agentd up` to apply.
+    /// Needs the sandbox recreated; run `fortling up` to apply.
     NeedsRestart,
     /// agent.yaml no longer validates; see `last_error`.
     Invalid,
@@ -255,7 +255,7 @@ pub fn session_id(spec_path: &Path) -> String {
     };
     let hash = Sha256::digest(spec_path.to_string_lossy().as_bytes());
     let hex: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    format!("agentd-{}-{hex}", base.trim_end_matches('-'))
+    format!("fortling-{}-{hex}", base.trim_end_matches('-'))
 }
 
 /// The exec WebSocket protocol.
@@ -356,7 +356,7 @@ mod tests {
     #[test]
     fn session_ids_are_stable_readable_and_distinct() {
         let a = session_id(Path::new("/home/u/src/My App/agent.yaml"));
-        assert!(a.starts_with("agentd-my-app-"), "{a}");
+        assert!(a.starts_with("fortling-my-app-"), "{a}");
         assert_eq!(a, session_id(Path::new("/home/u/src/My App/agent.yaml")));
         assert_ne!(a, session_id(Path::new("/home/v/src/My App/agent.yaml")));
         assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
@@ -364,7 +364,7 @@ mod tests {
             "/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/agent.yaml",
         ));
         assert!(long.len() < 50);
-        assert!(session_id(Path::new("/agent.yaml")).starts_with("agentd-repo-"));
+        assert!(session_id(Path::new("/agent.yaml")).starts_with("fortling-repo-"));
     }
 
     #[test]

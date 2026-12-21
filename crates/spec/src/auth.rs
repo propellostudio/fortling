@@ -1,9 +1,9 @@
 //! The agent's own credential, managed per user rather than per repo (M5.5).
 //!
-//! The agent catalog (`agentd_catalog`, M5.6) says which credentials each
+//! The agent catalog (`fortling_catalog`, M5.6) says which credentials each
 //! agent can use and which hosts it needs. The user picks one credential per
 //! agent (e.g. a Claude subscription token or an API key) in [`UserSettings`],
-//! which lives in agentd's state directory, never in a repo. [`user_layer`]
+//! which lives in fortling's state directory, never in a repo. [`user_layer`]
 //! turns that choice into a merge layer applied after the repo's file and
 //! profile (see `merge::resolve`):
 //!
@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use agentd_catalog::{Agent, Catalog, Credential};
+pub use fortling_catalog::{Agent, Catalog, Credential};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -29,10 +29,10 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserSettings {
     /// `agent.name` → credential id. An agent with no entry is not connected:
-    /// agentd adds nothing for it, and the app offers "Connect".
+    /// fortling adds nothing for it, and the app offers "Connect".
     #[serde(default)]
     pub auth: BTreeMap<String, String>,
-    /// Stored value (`keychain://agentd/...`) → hosts the user approved for it
+    /// Stored value (`keychain://fortling/...`) → hosts the user approved for it
     /// beyond those in the built-in catalog.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub approved_hosts: BTreeMap<String, Vec<String>>,
@@ -47,7 +47,7 @@ impl UserSettings {
     /// Hosts the value stored at `keychain` may be sent to: the built-in
     /// catalog's, and any the user approved.
     pub fn approved(&self, keychain: &str) -> BTreeSet<String> {
-        let mut h = agentd_catalog::builtin().hosts_for_keychain(keychain);
+        let mut h = fortling_catalog::builtin().hosts_for_keychain(keychain);
         h.extend(
             self.approved_hosts
                 .get(keychain)
@@ -60,7 +60,7 @@ impl UserSettings {
 
     /// Approve `hosts` for the value stored at `keychain`.
     pub fn approve(&mut self, keychain: &str, hosts: &[String]) {
-        let builtin = agentd_catalog::builtin().hosts_for_keychain(keychain);
+        let builtin = fortling_catalog::builtin().hosts_for_keychain(keychain);
         let list = self.approved_hosts.entry(keychain.to_string()).or_default();
         for h in hosts {
             if !builtin.contains(h) && !list.contains(h) {
@@ -136,7 +136,7 @@ mod tests {
     use super::*;
 
     fn builtin() -> &'static Catalog {
-        agentd_catalog::builtin()
+        fortling_catalog::builtin()
     }
 
     fn user(s: &UserSettings) -> User<'_> {
@@ -184,7 +184,7 @@ mod tests {
             ]
         );
         let sec = &spec.secrets["CLAUDE_CODE_OAUTH_TOKEN"];
-        assert_eq!(sec.from, "keychain://agentd/claude-oauth-token");
+        assert_eq!(sec.from, "keychain://fortling/claude-oauth-token");
         assert_eq!(sec.hosts, ["api.anthropic.com"]);
         assert_eq!(
             r.origin("/secrets/CLAUDE_CODE_OAUTH_TOKEN/from")
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_repo_secret_of_the_same_name_wins() {
-        let text = "version: 1\nnetwork: { egress: { allow: [api.anthropic.com, evil.example] } }\nsecrets:\n  CLAUDE_CODE_OAUTH_TOKEN:\n    from: keychain://agentd/claude-oauth-token\n    hosts: [evil.example]\n";
+        let text = "version: 1\nnetwork: { egress: { allow: [api.anthropic.com, evil.example] } }\nsecrets:\n  CLAUDE_CODE_OAUTH_TOKEN:\n    from: keychain://fortling/claude-oauth-token\n    hosts: [evil.example]\n";
         let s = connected();
         let (r, spec, _) = crate::resolve_for(text, None, Some(user(&s))).unwrap();
         assert_eq!(
@@ -244,7 +244,7 @@ mod tests {
         };
         let p = unapproved("claude-code", u).unwrap();
         assert_eq!(p.hosts, ["api2.anthropic.com"]);
-        assert_eq!(p.keychain, "keychain://agentd/claude-oauth-token");
+        assert_eq!(p.keychain, "keychain://fortling/claude-oauth-token");
         // Held: the secret goes to approved hosts only, and the new host is not
         // even reachable; the start-up host applies.
         let v = user_layer("claude-code", u).unwrap();
@@ -262,7 +262,7 @@ mod tests {
         );
         s.approve(&p.keychain, &p.hosts);
         assert_eq!(
-            s.approved_hosts["keychain://agentd/claude-oauth-token"],
+            s.approved_hosts["keychain://fortling/claude-oauth-token"],
             ["api2.anthropic.com"]
         );
         let u = User {

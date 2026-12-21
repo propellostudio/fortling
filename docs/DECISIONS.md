@@ -10,21 +10,21 @@ what would make us revisit it.
 Tauri is pinned to **2.x**: 3.0 is in alpha. TypeScript
 is pinned to **5.9** because the current svelte-check does not yet accept TS 7.0.
 
-## D2. One binary, `agentd`; Tauri backend is a daemon client
+## D2. One binary, `fortling`; Tauri backend is a daemon client
 
-`agentd daemon` runs the daemon and the other subcommands are clients. From M1 the
+`fortling daemon` runs the daemon and the other subcommands are clients. From M1 the
 Tauri backend talks to the same Unix socket as the CLI, so both paths share one API
 and the app holds no state that `agent.yaml` does not. Spec-only commands (`init`,
 `validate`, `resolve`, `schema`) run in-process and need no daemon.
 
-**Socket path:** `$XDG_RUNTIME_DIR/agentd.sock` on Linux;
-`~/Library/Application Support/agentd/agentd.sock` on macOS.
+**Socket path:** `$XDG_RUNTIME_DIR/fortling.sock` on Linux;
+`~/Library/Application Support/fortling/fortling.sock` on macOS.
 
 ## D3. The app crate is a workspace member but not a default member
 
 `app/src-tauri` needs system webview libraries (WebKitGTK on Linux) to compile.
 Plain `cargo build` / `cargo test` cover `crates/*` only; `cargo test --workspace`
-or `-p agentd-app` builds the app. CI builds it on macOS and Ubuntu.
+or `-p fortling-app` builds the app. CI builds it on macOS and Ubuntu.
 
 ## D4. Merge semantics: lists replace, `key+` appends
 
@@ -52,7 +52,7 @@ and attributed to a `builtin` layer.
 | timeout | 2h | 4h | 8h |
 | `.git/hooks`, `.git/config` read-only | yes | yes | yes |
 
-## D6. `agentd init` writes only repo-specific values
+## D6. `fortling init` writes only repo-specific values
 
 The starter file pins the agent, image, CPU/memory, egress allow list, secret
 reference and preview mode. Fields the preset owns (isolation, egress default,
@@ -188,7 +188,7 @@ dependency.
 
 ## D19. First `up` is compared against a baseline
 
-A new session has no applied spec to compare with, so `agentd up` compares the
+A new session has no applied spec to compare with, so `fortling up` compares the
 repo's spec with a **baseline**: the `standard` preset and an otherwise empty
 file. Anything beyond the baseline (allowed hosts, secrets, read-only host paths,
 a looser preset or isolation tier) needs approval on first `up`. That way a cloned
@@ -231,7 +231,7 @@ classified and drift repaired.
 - **Canonical paths:** every host path is canonicalized before use, so symlinks
   cannot point a mount somewhere else.
 - **Workspace:** `workspace.mount` is mounted read-write at `/workspace`. It must
-  not be `/`, your home directory or any directory containing it, or agentd's
+  not be `/`, your home directory or any directory containing it, or fortling's
   state dir.
 - **Protected paths:** these must be relative and must resolve **inside** the
   workspace; a symlink that escapes it is an error. Each is mounted read-only on
@@ -254,10 +254,10 @@ spec:
 
 | Edit | Applied |
 |---|---|
-| Widens anything | No. Held as "needs approval"; `agentd up` shows and asks |
+| Widens anything | No. Held as "needs approval"; `fortling up` shows and asks |
 | Tightens (no widening) | Immediately, even if it recreates the sandbox |
 | Neutral, possible in place (resources, timeout) | Immediately |
-| Neutral, needs a recreate (image, env, driver) | No. Held as "needs restart" until `agentd up`, so the agent isn't killed by surprise |
+| Neutral, needs a recreate (image, env, driver) | No. Held as "needs restart" until `fortling up`, so the agent isn't killed by surprise |
 | File no longer validates | No. The last good spec stays applied; the error is shown in status |
 
 An edit that both widens and tightens is held as a whole: we never apply part of
@@ -267,10 +267,10 @@ a spec.
 
 The daemon enforces `runtime.resources.timeout` by **stopping** the sandbox (not
 destroying it) once that much time has passed since it started. An expired
-sandbox is not revived by the drift loop; `agentd up` starts it again and resets
+sandbox is not revived by the drift loop; `fortling up` starts it again and resets
 the clock. Separately, every tick (10 s), a running session whose sandbox has
 disappeared or stopped behind the daemon's back is reconciled back to the applied
-spec. Sessions stopped with `agentd stop` stay stopped.
+spec. Sessions stopped with `fortling stop` stay stopped.
 
 ## D25. gVisor availability
 
@@ -290,11 +290,11 @@ locally built images (D16). Any other image reference is used as given.
 ## D27. Testing without and with Docker
 
 - **Fake driver:** `driver-fake` is an in-memory driver. It is registered only
-  when `AGENTD_ENABLE_FAKE_DRIVER=1`, so end-to-end CLI tests can run without a
+  when `FORTLING_ENABLE_FAKE_DRIVER=1`, so end-to-end CLI tests can run without a
   runtime.
 - **Docker and gVisor tests:** these skip with a printed reason when no engine
   (or no `runsc`) is reachable.
-- **Forcing a real run:** `AGENTD_REQUIRE_DOCKER=1` and `AGENTD_REQUIRE_GVISOR=1`
+- **Forcing a real run:** `FORTLING_REQUIRE_DOCKER=1` and `FORTLING_REQUIRE_GVISOR=1`
   turn those skips into failures. CI sets them, and the test VM should too.
 
 ## D28. Reaching a Docker engine (superseded by D17)
@@ -309,7 +309,7 @@ SSH, never plain TCP, which is unauthenticated root.
 ## D29. Egress topology: a proxy sidecar per sandbox, transparent by DNS
 
 ```
-sandbox ──(<id>-net: internal, no host address)── <id>-proxy ──(agentd-egress)── internet
+sandbox ──(<id>-net: internal, no host address)── <id>-proxy ──(fortling-egress)── internet
 ```
 
 - **No network unless needed.** A spec with no allowed host and no secret gets
@@ -329,7 +329,7 @@ sandbox ──(<id>-net: internal, no host address)── <id>-proxy ──(agen
   forward to the proxy, so querying it directly cannot reach the host's
   resolvers. A proxy that is not up yet means `nameserver 127.0.0.1`, which
   fails closed.
-- **Proxies cannot reach each other.** `agentd-egress` has inter-container
+- **Proxies cannot reach each other.** `fortling-egress` has inter-container
   traffic disabled.
 - **The proxy runs on runc, even for gVisor sandboxes.** It is our code (Rust, no
   `unsafe` in its own crate) and runs as uid 65532, with all capabilities
@@ -377,9 +377,9 @@ sandbox ──(<id>-net: internal, no host address)── <id>-proxy ──(agen
   The daemon reads them when it configures a proxy and writes them once to the
   proxy's stdin. They are not kept in the daemon, written to disk, put in
   container definitions or environment, or logged. A missing secret fails
-  `agentd up` with the exact `agentd secrets set …` command.
-- **CLI:** `agentd secrets set <keychain://…>` reads a value without echo (or
-  from stdin). `agentd secrets check` reports which references resolve. It never
+  `fortling up` with the exact `fortling secrets set …` command.
+- **CLI:** `fortling secrets set <keychain://…>` reads a value without echo (or
+  from stdin). `fortling secrets check` reports which references resolve. It never
   prints values.
 
 ## D31. The per-sandbox CA and trust bundle
@@ -388,12 +388,12 @@ sandbox ──(<id>-net: internal, no host address)── <id>-proxy ──(agen
   are bound to.
 - **Where it lives:** the CA is generated per session and stored in
   `<state>/sessions/<id>/` (key mode 0600). It is sent to that sandbox's proxy
-  over the control stream. It is never mounted, and it is deleted on `agentd
+  over the control stream. It is never mounted, and it is deleted on `fortling
   down`. Only that one sandbox trusts it.
 - **What the sandbox gets:** a read-only trust bundle (Mozilla's roots, from
   `webpki-root-certs`, plus the sandbox CA) mounted over
   `/etc/ssl/certs/ca-certificates.crt`, and the CA certificate alone at
-  `/etc/agentd/ca.pem`. It also gets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
+  `/etc/fortling/ca.pem`. It also gets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
   `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `PIP_CERT`, so
   Node, curl, git, Python and Go trust inspected hosts. Clients that pin
   certificates or carry their own roots fail only on inspected hosts, and fail
@@ -422,7 +422,7 @@ A proxy that restarts has no config, and refuses everything until the daemon
 (which notices within one tick) configures it again. Events go to the session
 log `<state>/logs/<id>.jsonl` (0600) as `{"ts", "source": "egress", "kind":
 "dns"|"tls"|"http"|"warning", …}`. They record host, rule, status and secret
-*names*; paths are logged without query strings. `agentd logs` shows them. M6
+*names*; paths are logged without query strings. `fortling logs` shows them. M6
 builds the activity drawer on this log.
 
 The driver interface gains `NetworkSpec::Proxied { image, scratch_dir }`,
@@ -432,10 +432,10 @@ sandbox's definition, not a later mutation.
 
 ## D34. The proxy image is built locally and never pulled
 
-`agentd-proxy:<version>` is built from this repository by
+`fortling-proxy:<version>` is built from this repository by
 `scripts/build-images.sh`: Rust stage, then distroless `cc-debian12:nonroot`.
 The Docker driver refuses to pull it, because a registry name could be squatted.
-A missing image fails `agentd up` with the build command. M5's image catalog will
+A missing image fails `fortling up` with the build command. M5's image catalog will
 build it alongside the base images. Base images are referenced by tag for now;
 pinning them by digest is a follow-up.
 
@@ -453,10 +453,10 @@ stable.
 The daemon runs `agent.command` in a PTY in the sandbox (`docker exec` with a
 TTY, in `/workspace`, with `agent.env`, `TERM=xterm-256color` and
 `COLORTERM=truecolor`), and clients attach to it over
-`GET /v1/sessions/{id}/agent` (WebSocket; protocol in `agentd_api::agent`).
+`GET /v1/sessions/{id}/agent` (WebSocket; protocol in `fortling_api::agent`).
 
-- **Lifetime:** it starts on the first attach, not on `agentd up`. Closing a
-  window or `agentd attach` (Ctrl-]) only detaches; the agent keeps working. When
+- **Lifetime:** it starts on the first attach, not on `fortling up`. Closing a
+  window or `fortling attach` (Ctrl-]) only detaches; the agent keeps working. When
   it exits it stays exited until a client asks for a restart (Enter in the
   terminal, or the Restart button), so a crash loop cannot run unattended.
 - **Sharing:** several clients may attach at once and see the same output. Input
@@ -470,13 +470,13 @@ TTY, in `/workspace`, with `agent.env`, `TERM=xterm-256color` and
   stops the previous one (HUP, then KILL), so two agents never edit the same
   workspace. The agent can rewrite that file, but it can only signal its own
   processes with it.
-- **Sessions:** `agentd down` forgets the terminal. Stopping or recreating the
+- **Sessions:** `fortling down` forgets the terminal. Stopping or recreating the
   sandbox ends the agent like any process, and clients see it exit.
 
 ## D37. Desktop app ↔ daemon: the same Unix socket, no port
 
 The Tauri backend is a thin client of the daemon's socket through the new
-`agentd-client` crate (shared with the CLI). Nothing listens on TCP, and the
+`fortling-client` crate (shared with the CLI). Nothing listens on TCP, and the
 webview's CSP still allows only `ipc:`. Terminal output reaches the webview over
 a Tauri `Channel`; input, resize, restart and detach are commands.
 
@@ -484,7 +484,7 @@ Every command is declared in `build.rs` (Tauri's app manifest), so a command is
 denied unless a capability grants it. `capabilities/default.json` grants them
 and `dialog:allow-open` (the folder picker) to the main webview only. Preview
 webviews (M4) get no capability. Widening changes are shown in the app for
-approval; the app passes back the daemon's digest exactly as `agentd up` does.
+approval; the app passes back the daemon's digest exactly as `fortling up` does.
 
 ## D38. Terminal content is untrusted
 
@@ -504,9 +504,9 @@ Edit menu. On Linux it is Ctrl+Shift+C/V, because Ctrl+C belongs to the agent.
 
 `images/node-24` is `node:24-bookworm-slim` plus git, ripgrep, curl and the
 common agent CLIs (Claude Code, Codex, Gemini CLI, OpenCode), installed globally
-from npm. It is built by `scripts/build-images.sh` as `agentd-node-24:<version>`.
+from npm. It is built by `scripts/build-images.sh` as `fortling-node-24:<version>`.
 Like the proxy, it is never pulled (`SandboxSpec.local_image`), and a missing
-image fails `agentd up` with the build command.
+image fails `fortling up` with the build command.
 
 - **Updates:** the CLIs are root-owned and cannot update themselves
   (`DISABLE_AUTOUPDATER=1`); rebuild the image instead.
@@ -517,8 +517,8 @@ image fails `agentd up` with the build command.
 
 ## D40. Claude subscription login first
 
-`agentd init` now writes `CLAUDE_CODE_OAUTH_TOKEN` from
-`keychain://agentd/claude-oauth-token`, bound to `api.anthropic.com`. The token
+`fortling init` now writes `CLAUDE_CODE_OAUTH_TOKEN` from
+`keychain://fortling/claude-oauth-token`, bound to `api.anthropic.com`. The token
 comes from `claude setup-token`, run on the host. The API-key form is a comment
 in the template.
 
@@ -551,9 +551,9 @@ that a resize made meanwhile is never undone. The Docker CLI does the same.
 Sandboxes publish no ports. Many have no network at all, and the rest sit on an
 internal network the host cannot route to. Dev servers often bind to 127.0.0.1
 only. So the daemon reaches them from inside: at creation the Docker driver
-copies a small static binary, `agentd-relay`, from the local helper image to
-`/opt/agentd/agentd-relay` (root-owned, 0755). Each preview connection is one
-`docker exec -i agentd-relay <port>`, which pipes stdin/stdout to the port on the
+copies a small static binary, `fortling-relay`, from the local helper image to
+`/opt/fortling/fortling-relay` (root-owned, 0755). Each preview connection is one
+`docker exec -i fortling-relay <port>`, which pipes stdin/stdout to the port on the
 sandbox's loopback.
 
 - *Rejected:* routing through the proxy sidecar's control channel. That only
@@ -566,14 +566,14 @@ sandbox's loopback.
 - The relay runs as the sandbox user with the sandbox's own privileges, so it
   grants nothing the agent could not already do. It is copied before the first
   start, so gVisor sees it too, and works with any image, glibc or musl.
-- The proxy image doubles as the helper image (`/agentd-relay` next to
-  `/agentd-proxy`). It is built locally and never pulled (D34).
+- The proxy image doubles as the helper image (`/fortling-relay` next to
+  `/fortling-proxy`). It is built locally and never pulled (D34).
 - `SandboxSpec.helper_image` is set only when `preview.ports` is non-empty.
   `preview: { ports: [] }` turns previews off and copies nothing.
 
 ## D43. The preview server: 127.0.0.1:7770, routed by Host only
 
-- It listens on 127.0.0.1 only. `AGENTD_PREVIEW_PORT` overrides the port (`0`
+- It listens on 127.0.0.1 only. `FORTLING_PREVIEW_PORT` overrides the port (`0`
   picks a free one, `off` disables previews). If the port is taken, previews are
   disabled with a warning and the daemon still starts. `GET /v1/version` reports
   the port.
@@ -624,7 +624,7 @@ have loaded and the UI has mounted. Startup code is our own bundle; the freeze
 still covers everything processed at runtime (terminal output, daemon replies).
 
 `src/boot.ts` reports UI errors, and "page script started" / "UI mounted", to
-the app's stderr (`[agentd ui] ...`) through the `ui_log` command (main webview
+the app's stderr (`[fortling ui] ...`) through the `ui_log` command (main webview
 only), so a page that fails to start is no longer a silent blank window.
 
 ## M4 known limits
@@ -644,23 +644,23 @@ only), so a page that fails to start is no longer a silent blank window.
 ## D46. Base images hold toolchains; agent CLIs are per-agent, per-version layers
 
 The catalog (`base/node-24`, `base/python-3.13`, `base/go-1.25`) is a set of
-Dockerfiles compiled into `agentd` (`crates/agentd/src/images.rs`). The daemon
+Dockerfiles compiled into `fortling` (`crates/fortling/src/images.rs`). The daemon
 builds them through the driver on first use (`build_image`, Docker's classic
-builder, so nothing needs BuildKit) and tags them `agentd-base-<name>:<hash>`,
+builder, so nothing needs BuildKit) and tags them `fortling-base-<name>:<hash>`,
 where the hash is over the Dockerfile. A changed Dockerfile is a new tag, so
 upgrades never reuse a stale image, and no registry is involved (a registry name
 could be squatted).
 
 Agent CLIs are not in the base. On `up`, the daemon adds a layer for the repo's
 `agent.name` at one exact version:
-`agentd-agent-<agent>:<version>-<base>-<basehash>`, `npm install -g pkg@version`
+`fortling-agent-<agent>:<version>-<base>-<basehash>`, `npm install -g pkg@version`
 then `<bin> --version` as a check. The version is `agent.version` from
 agent.yaml if set (exact semver only; it ends up in a Dockerfile, so ranges and
 anything else are rejected). Otherwise it is the version recorded in
 `<state>/agents.json`; on first use, the latest from `npm view` (run in a
 throwaway, unprivileged container from the base image) is recorded there.
 
-So a new CLI release needs no agentd release: `agentd agents update <agent>` (or
+So a new CLI release needs no fortling release: `fortling agents update <agent>` (or
 the app's Update button) installs it outside any sandbox and makes it the
 default. Running sessions keep their version until the next `up` ("Restart agent
 to use X"), and repos that pin `agent.version` keep theirs. npm verifies each
@@ -670,14 +670,14 @@ a build container with the registry's network, never in a sandbox with the
 user's secrets.
 
 `custom` agents get the plain base image. Non-catalog images are used as they
-are, with a warning that agentd installs nothing in them.
+are, with a warning that fortling installs nothing in them.
 
 ## D47. Per-repo volumes for the agent's home and package caches
 
 Each session gets two named volumes, `<id>-home` at `/home/agent` (replacing
-M1's tmpfs) and `<id>-cache` at `/var/cache/agentd`. npm, pip, Go and Yarn are
+M1's tmpfs) and `<id>-cache` at `/var/cache/fortling`. npm, pip, Go and Yarn are
 pointed at the cache with environment variables. They are labelled with the
-session, survive `agentd down` and are removed by `agentd down --purge`. Before
+session, survive `fortling down` and are removed by `fortling down --purge`. Before
 first use a one-shot container chowns each new volume to the sandbox user; it
 has only CAP_CHOWN and no network.
 
@@ -690,7 +690,7 @@ does anything an agent writes there. That is also why the home is per repo.
 ## D48. `agent.version` changes wait for `up`
 
 A file edit that changes the image or agent version is reported as "needs
-restart" and is applied at the next `agentd up`. Building can take minutes, and
+restart" and is applied at the next `fortling up`. Building can take minutes, and
 replacing the agent's CLI mid-session would kill its terminal. The diff shows
 these changes as neutral: they do not widen access.
 
@@ -702,8 +702,8 @@ these changes as neutral: they do not widen access.
 - The first `up` of a repo builds the base and the agent layer, which takes 1–3
   minutes. The app shows a spinner, not build progress.
 - Old agent layers are not garbage-collected. `docker image prune` with the
-  `dev.agentd.agent` label removes them.
-- `agentd agents --latest` and the app's update hint ask npm through a container
+  `dev.fortling.agent` label removes them.
+- `fortling agents --latest` and the app's update hint ask npm through a container
   on the Docker host, so they need network there.
 
 ## D49. The agent's own credential is per user, layered after the repo
@@ -741,7 +741,7 @@ is interactive (browser sign-in, then a full-screen terminal UI that prints the
 token), so the app would need a host terminal of its own: a shell-capable PTY on
 the user's machine, next to the sandboxed one. That is a larger surface than a
 paste field, so Connect shows the command to run in Terminal and a password
-field for the result. `agentd auth connect` does the same in the CLI.
+field for the result. `fortling auth connect` does the same in the CLI.
 
 ## M5.5 known limits
 
@@ -752,34 +752,34 @@ field for the result. `agentd auth connect` does the same in the CLI.
 - Repos with their own entry for the agent's credential keep managing it
   themselves; the app does not offer to migrate them.
 
-## D51. The agent catalog is one data file, signed, updated apart from agentd
+## D51. The agent catalog is one data file, signed, updated apart from fortling
 
-Until M5.6 what agentd knew about each agent was compiled into three places:
-`agentd init` (command, env), the CLI layers (npm package, binary) and sign-in
+Until M5.6 what fortling knew about each agent was compiled into three places:
+`fortling init` (command, env), the CLI layers (npm package, binary) and sign-in
 (credentials, keychain items, hosts). Adding an agent or changing a host meant
-an agentd release. Now one entry per agent in `catalog/agents.json` holds all
+an fortling release. Now one entry per agent in `catalog/agents.json` holds all
 of it (`crates/catalog`, docs/CATALOG.md), and every user of it (init, images,
 sign-in, the app) reads the effective catalog:
 
-1. the built-in catalog compiled into agentd;
+1. the built-in catalog compiled into fortling;
 2. replaced by an installed update (`<state>/catalog/update.json`) only if it
-   verifies against a trusted Ed25519 key compiled into agentd and has a
+   verifies against a trusted Ed25519 key compiled into fortling and has a
    higher `serial` than the built-in one;
 3. then whole-agent entries from the user's `<state>/catalog/local.json`.
 
-`agentd catalog update <file|https url>` verifies before it writes: an
+`fortling catalog update <file|https url>` verifies before it writes: an
 unsigned, wrongly signed, tampered, invalid or not-newer catalog is refused and
 the one in use stays. The signed bytes and their signature are stored together
 in one file (one rename), and verified again at every load; a file that no
 longer verifies is ignored with a warning (shown by `up`) and the built-in
 catalog is used. A `serial` that must grow stops a replay of an older signed
-catalog. `format` lets a later agentd change the file; this one refuses formats
+catalog. `format` lets a later fortling change the file; this one refuses formats
 it does not know rather than guessing.
 
-Signed rather than pinned by hash: a pinned hash would have to ship in agentd,
+Signed rather than pinned by hash: a pinned hash would have to ship in fortling,
 which is the release this milestone avoids. The maintainers create the signing
-key themselves and keep it offline; agentd holds only public keys. `ring` (already in the tree through rustls) verifies, so no new
-dependency or license. `agentd catalog keygen` and `sign` are hidden maintainer
+key themselves and keep it offline; fortling holds only public keys. `ring` (already in the tree through rustls) verifies, so no new
+dependency or license. `fortling catalog keygen` and `sign` are hidden maintainer
 commands.
 
 The update runs in the CLI, not the daemon: the daemon reads the catalog afresh
@@ -790,7 +790,7 @@ bundles; the signature, not TLS, is what makes it trustworthy.
 Values that reach a Dockerfile or a starter `agent.yaml` (agent names, npm
 package names, binaries, env values) are validated strictly, and checked again
 where the Dockerfile is written. Hosts must be exact names (no wildcards), and
-credentials can only point at `keychain://agentd/<name>` items.
+credentials can only point at `keychain://fortling/<name>` items.
 
 ## D52. A catalog cannot widen where a credential goes without the user
 
@@ -799,13 +799,13 @@ must not be able to send it somewhere new on its own, signed or not. Approval
 is per stored value (the keychain item), in `settings.json` under
 `approved_hosts`:
 
-- hosts in the built-in catalog are approved (they shipped with the agentd the
+- hosts in the built-in catalog are approved (they shipped with the fortling the
   user installed);
 - connecting or switching a credential approves the hosts shown for it (the
   CLI prints them; the app's Connect panel lists them);
 - otherwise a host a catalog update or `local.json` adds to a credential is
   *held*: the user layer binds the secret to the approved hosts only and does
-  not add the new host to egress. `agentd up` (CLI prompt or the app's approval
+  not add the new host to egress. `fortling up` (CLI prompt or the app's approval
   dialog) lists it as a widening change, `agent catalog: <agent> sign-in (ENV):
   + host`, and the approval digest covers it. Approving records it.
 
@@ -824,13 +824,13 @@ rebuild their agent layer once after upgrading.
 
 ## M5.6 known limits
 
-- There is no default update URL yet: `agentd catalog update` takes a file or
+- There is no default update URL yet: `fortling catalog update` takes a file or
   an https:// URL, with the signature at `<source>.sig`. Publishing a catalog
   (where, and who holds the key) is a release decision (docs/CATALOG.md).
 - No trusted key yet: the maintainers create the key pair outside this
   repository and add only the public key. Until then
-  `agentd catalog update` refuses every update.
-- No rotation or revocation list beyond shipping a new agentd.
+  `fortling catalog update` refuses every update.
+- No rotation or revocation list beyond shipping a new fortling.
 - The app shows held hosts in the approval dialog and Connect panel, but has no
   catalog view or update button; that is the CLI's.
 - Every catalog agent is installed from npm.
@@ -838,14 +838,14 @@ rebuild their agent layer once after upgrading.
 ## D54. One session log, with its sources labelled by how far to trust them
 
 M2 logged only the proxy's events. M6 adds commands and file changes to the
-same per-session JSONL file (`<state>/logs/<id>.jsonl`, `crates/agentd/src/activity.rs`),
+same per-session JSONL file (`<state>/logs/<id>.jsonl`, `crates/fortling/src/activity.rs`),
 each line stamped by the daemon with `ts` and `source`:
 
 - `egress`: the proxy's DNS, TLS and HTTP events, allowed and blocked with the
   rule that decided, and the names of secrets swapped into a request (never
   values). Secret use is not a separate entry: the drawer's "Secrets" filter is
   the requests that carried one.
-- `agentd`: what the daemon itself saw: `agentd exec` commands, and the agent
+- `fortling`: what the daemon itself saw: `fortling exec` commands, and the agent
   starting and exiting (with its exit code).
 - `workspace`: changes under the workspace, from a recursive watcher on the
   host (inotify / FSEvents), batched per second; `.git/` is skipped, and a burst
@@ -857,10 +857,10 @@ each line stamped by the daemon with `ts` and `source`:
 
 Every entry, whatever its source, has the session's real secret values
 replaced with `[secret NAME]` before it is written (values of 6+ characters,
-held in memory only). A person may type a key into `agentd exec`, or a command
+held in memory only). A person may type a key into `fortling exec`, or a command
 may print a file named after one; the M2 rule that the real value never
 reaches the log holds for those too. (The M2 security suite caught this: its
-own `grep` for the key went through `agentd exec`.)
+own `grep` for the key went through `fortling exec`.)
 
 The log is a record for people, not an enforcement point: nothing reads it to
 decide anything. Files rotate once at 32 MiB (`.jsonl.1`); tails read at most
@@ -873,9 +873,9 @@ Agents run commands as `bash -c` / `bash -lc` subprocesses, which the daemon
 does not see. Options were ptrace or audit (need privileges the sandbox must
 not have), gVisor's own event stream (gVisor only, not on macOS), or polling
 `ps` (misses short commands). Instead the agent CLI layer installs
-`/etc/agentd/bash-env.sh` (root-owned) and sets `BASH_ENV` to it. Every
+`/etc/fortling/bash-env.sh` (root-owned) and sets `BASH_ENV` to it. Every
 non-interactive bash reads it and writes `$PWD` and `$BASH_EXECUTION_STRING`
-(the `-c` text) to a file of its own in `/tmp/.agentd-commands`, written and
+(the `-c` text) to a file of its own in `/tmp/.fortling-commands`, written and
 then renamed. Every 2 s the daemon runs a small `sh` script (which ignores
 `BASH_ENV`) through the driver to read and delete up to 200 of them.
 
@@ -886,7 +886,7 @@ hook adds a fork and a rename to each shell start.
 
 ## D56. "Allow this host" is a verified text edit, applied by the normal approval
 
-From a blocked request the app (or `agentd allow <host>`) proposes adding the
+From a blocked request the app (or `fortling allow <host>`) proposes adding the
 host to `network.egress.allow` in the base of `agent.yaml`. The edit is made on
 the text so comments and layout survive: one `- host` line after the last item
 of a block list, `, host` inside a one-line `[...]` list, or an `allow+:` line
@@ -912,7 +912,7 @@ shown as following the preset; "use preset" removes it from the file again.
 `allow+`-style keys are shown only where the file already uses them.
 
 Saving sends field changes (path + value, or removal), not a document.
-`agentd_spec::settings::apply` edits the text line by line so comments and
+`fortling_spec::settings::apply` edits the text line by line so comments and
 layout survive (D56 did this for one list; this is the general form, with the
 same rules) and then checks its own work: the result must validate, and parsed
 it must equal the old file with exactly those changes. When it cannot keep the
@@ -924,19 +924,19 @@ Start as a hand edit (D23); the form has no way around it.
 
 Not used: a comment-preserving YAML library. It would be a new dependency
 on the path that writes the security spec; the line editor covers what
-`agentd init` writes and common hand-written styles, and the refuse-if-unsure
+`fortling init` writes and common hand-written styles, and the refuse-if-unsure
 check covers the rest. Revisit if people hit the refusal often.
 
 ## D58. Sign-in status checks that a keychain item exists; it never reads it
 
 Choosing a repo in the app asks the daemon which agents are signed in. That
-check used to read the credential, which on macOS shows "agentd wants to use
-your confidential information stored in agentd in your keychain" just for
+check used to read the credential, which on macOS shows "fortling wants to use
+your confidential information stored in fortling in your keychain" just for
 opening a repo (again after every rebuild, since the keychain's grant is tied
 to the binary). `SecretStore::exists` now answers it: on macOS a keychain
 search for the item's attributes only (no `kSecReturnData`), which the
 keychain answers without checking the item's access list, through
-`security-framework` (already in the tree via `keyring`). `agentd secrets
+`security-framework` (already in the tree via `keyring`). `fortling secrets
 check` uses it too. The value is read only where it is used: at `up`, to give
 it to the session's egress proxy, so that remains the one prompt. On Linux
 (Secret Service) there is no portable metadata-only lookup, so `exists` still
@@ -987,8 +987,8 @@ changes.
 
 ## D62. A repo without agent.yaml: the app offers the starter for review
 
-Opening a folder with no agent.yaml used to fail at Start ("run `agentd init`
-there first"). Now the app shows the starter `agentd init` would write (same
+Opening a folder with no agent.yaml used to fail at Start ("run `fortling init`
+there first"). Now the app shows the starter `fortling init` would write (same
 detection and template, with an agent picker from the catalog) and writes it
 only when the person clicks Create agent.yaml. "Don't create" closes the
 project. As with "Allow this host" (D56), the file is rendered again in the
@@ -1006,3 +1006,15 @@ and Close Project are added to Tauri's default menu, so Edit (copy, paste) and
 Window keep working. Closing a project detaches, as closing the window does: an
 agent that was started keeps running in the daemon. Close Project also forgets
 the project for the next launch; declining to create agent.yaml does not.
+
+## D64. The project is called fortling
+
+Everything that said `agentd` now says `fortling`: the CLI and daemon binary,
+crate names, `FORTLING_*` environment variables, the `keychain://fortling/...`
+items, state and socket folders (`~/Library/Application Support/fortling`,
+`~/.local/state/fortling`), Docker labels (`dev.fortling.*`) and image names
+(`fortling-*`), the desktop app's name and identifier (`dev.fortling.app`), and
+the docs, this log included. The schema `$id` and app identifier still use a
+placeholder domain (ROADMAP, Project URL).
+
+There is no automatic migration from `agentd`: nothing was released under that name.

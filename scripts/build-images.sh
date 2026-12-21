@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build agentd's helper image into the local Docker engine (development; a
-# release will ship the binaries instead). agentd never pulls it from a
+# Build fortling's helper image into the local Docker engine (development; a
+# release will ship the binaries instead). fortling never pulls it from a
 # registry: a registry name could be squatted.
 #
 #   scripts/build-images.sh [-- extra docker build args...]
 #
-#   agentd-proxy:<version>   egress proxy sidecar + preview relay (images/proxy)
+#   fortling-proxy:<version>   egress proxy sidecar + preview relay (images/proxy)
 #
 # The sandbox images (base/node-24, base/python-3.13, base/go-1.25) and agent
 # CLI layers are built by the daemon itself on first use (D46).
@@ -22,6 +22,6 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
 done
 [[ "${1:-}" == "--" ]] && shift
 
-tag="agentd-proxy:$VERSION"
+tag="fortling-proxy:$VERSION"
 echo "==> $tag" >&2
 DOCKER_BUILDKIT=1 docker build -f "$ROOT/images/proxy/Dockerfile" -t "$tag" "$@" "$ROOT"

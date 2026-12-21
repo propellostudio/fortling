@@ -435,7 +435,7 @@ impl Proxy {
             ev(&host, false, d.rule.clone(), Some(403), vec![]);
             return text(
                 StatusCode::FORBIDDEN,
-                &format!("agentd: egress to {host} is blocked ({})\n", d.rule),
+                &format!("fortling: egress to {host} is blocked ({})\n", d.rule),
             );
         }
         if req.headers().contains_key(header::UPGRADE) {
@@ -448,7 +448,7 @@ impl Proxy {
             );
             return text(
                 StatusCode::NOT_IMPLEMENTED,
-                "agentd: protocol upgrades through the egress proxy are not supported yet\n",
+                "fortling: protocol upgrades through the egress proxy are not supported yet\n",
             );
         }
         // Secrets only ever travel over TLS to a verified host.
@@ -474,7 +474,10 @@ impl Proxy {
             Ok(u) => merge(&mut used, u),
             Err(e) => {
                 ev(&host, false, e.clone(), Some(500), vec![]);
-                return text(StatusCode::INTERNAL_SERVER_ERROR, &format!("agentd: {e}\n"));
+                return text(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("fortling: {e}\n"),
+                );
             }
         }
         if tls && !secrets.is_empty() {
@@ -497,7 +500,7 @@ impl Proxy {
                     );
                     return text(
                         StatusCode::PAYLOAD_TOO_LARGE,
-                        "agentd: request body too large for secret substitution\n",
+                        "fortling: request body too large for secret substitution\n",
                     );
                 }
             };
@@ -518,7 +521,7 @@ impl Proxy {
             Ok(r) => r,
             Err(e) => {
                 ev(&host, false, e.clone(), Some(502), used);
-                return text(StatusCode::BAD_GATEWAY, &format!("agentd: {e}\n"));
+                return text(StatusCode::BAD_GATEWAY, &format!("fortling: {e}\n"));
             }
         };
         let status = resp.status().as_u16();

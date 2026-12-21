@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use agentd_hostmatch::matches;
+use fortling_hostmatch::matches;
 
 use crate::protocol::{Config, Secret};
 

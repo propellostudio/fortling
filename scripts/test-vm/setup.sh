@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# One-time setup of the agentd test VM (Ubuntu Server 24.04, arm64 or amd64).
+# One-time setup of the fortling test VM (Ubuntu Server 24.04, arm64 or amd64).
 # Run inside the VM as your admin user:
 #
-#   sudo bash setup.sh "ssh-ed25519 AAAA... agentd-test-vm"
+#   sudo bash setup.sh "ssh-ed25519 AAAA... fortling-test-vm"
 #
 # It installs Docker, gVisor (runsc), build tools and Rust, and creates an
 # `agent` user that can use Docker (root-equivalent inside this VM; see
@@ -12,7 +12,7 @@ trap 'echo "!! setup.sh failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 PUBKEY="${1:-}"
 if [[ -z "$PUBKEY" || "$PUBKEY" != ssh-* ]]; then
-  echo "usage: sudo bash setup.sh \"ssh-ed25519 AAAA... agentd-test-vm\"" >&2
+  echo "usage: sudo bash setup.sh \"ssh-ed25519 AAAA... fortling-test-vm\"" >&2
   exit 2
 fi
 if [[ $EUID -ne 0 ]]; then
@@ -41,8 +41,8 @@ printf '%s\n' "$PUBKEY" > /home/agent/.ssh/authorized_keys
 chown agent:agent /home/agent/.ssh/authorized_keys
 chmod 0600 /home/agent/.ssh/authorized_keys
 
-cat > /etc/ssh/sshd_config.d/50-agentd-test.conf <<'EOF'
-# agentd test VM: the agent user logs in with its key only, no forwarding.
+cat > /etc/ssh/sshd_config.d/50-fortling-test.conf <<'EOF'
+# fortling test VM: the agent user logs in with its key only, no forwarding.
 Match User agent
     PasswordAuthentication no
     KbdInteractiveAuthentication no

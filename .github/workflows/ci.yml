@@ -14,7 +14,7 @@ env:
 
 jobs:
   rust:
-    name: Rust (spec, agentd)
+    name: Rust (spec, fortling)
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -37,8 +37,8 @@ jobs:
         gvisor: [false, true]
     runs-on: ubuntu-latest
     env:
-      AGENTD_REQUIRE_DOCKER: "1"
-      AGENTD_REQUIRE_GVISOR: ${{ matrix.gvisor && '1' || '0' }}
+      FORTLING_REQUIRE_DOCKER: "1"
+      FORTLING_REQUIRE_GVISOR: ${{ matrix.gvisor && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -56,10 +56,10 @@ jobs:
           sudo systemctl reload docker
           docker info --format '{{json .Runtimes}}'
       - run: docker pull node:24-bookworm-slim
-      - name: Build the agentd helper image (proxy + relay)
+      - name: Build the fortling helper image (proxy + relay)
         run: scripts/build-images.sh
       # The M2 security suite is release-blocking.
-      - run: cargo test -p agentd --test lifecycle --test security --test agent --test preview_docker --test cache_docker --test activity_docker -- --nocapture --test-threads=1
+      - run: cargo test -p fortling --test lifecycle --test security --test agent --test preview_docker --test cache_docker --test activity_docker -- --nocapture --test-threads=1
 
   frontend:
     name: App frontend
@@ -103,8 +103,8 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - run: npm ci && npm run build
         working-directory: app
-      - run: cargo clippy -p agentd-app --all-targets
-      - run: cargo test -p agentd-app
+      - run: cargo clippy -p fortling-app --all-targets
+      - run: cargo test -p fortling-app
 
   licenses:
     name: Dependency licenses

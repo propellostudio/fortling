@@ -1,5 +1,5 @@
 [package]
-name = "agentd-hostmatch"
+name = "fortling-hostmatch"
 description = "Hostname pattern matching shared by the spec checks and the egress proxy"
 version.workspace = true
 edition.workspace = true

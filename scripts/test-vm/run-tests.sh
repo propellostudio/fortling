@@ -17,21 +17,21 @@ SSH=(ssh -i "$KEY" -o IdentitiesOnly=yes -o UserKnownHostsFile="$KNOWN"
      -o StrictHostKeyChecking=yes -o ForwardAgent=no -o BatchMode=yes "$TEST_VM")
 
 if [[ $# -eq 0 ]]; then
-  set -- -p agentd --test lifecycle --test security --test agent --test preview_docker --test cache_docker --test activity_docker -- --nocapture --test-threads=1
+  set -- -p fortling --test lifecycle --test security --test agent --test preview_docker --test cache_docker --test activity_docker -- --nocapture --test-threads=1
 fi
 
-echo "==> syncing working tree to $TEST_VM:~/agentd" >&2
+echo "==> syncing working tree to $TEST_VM:~/fortling" >&2
 tar -C "$ROOT" -czf - \
   --exclude=./target --exclude=./target-mac --exclude=./.dev --exclude=./.git \
   --exclude=./app/node_modules --exclude=./app/target-mac --exclude=./app/dist \
-  . | "${SSH[@]}" 'rm -rf ~/agentd.new && mkdir ~/agentd.new && tar --warning=no-timestamp -xzf - -C ~/agentd.new && rm -rf ~/agentd && mv ~/agentd.new ~/agentd'
+  . | "${SSH[@]}" 'rm -rf ~/fortling.new && mkdir ~/fortling.new && tar --warning=no-timestamp -xzf - -C ~/fortling.new && rm -rf ~/fortling && mv ~/fortling.new ~/fortling'
 
-echo "==> building agentd images (on the VM)" >&2
-"${SSH[@]}" "cd ~/agentd && scripts/build-images.sh -- -q"
+echo "==> building fortling images (on the VM)" >&2
+"${SSH[@]}" "cd ~/fortling && scripts/build-images.sh -- -q"
 
 echo "==> cargo test $* (on the VM)" >&2
 # The build cache lives outside the synced tree so it survives re-syncs.
-"${SSH[@]}" "cd ~/agentd && source ~/.cargo/env && \
-  CARGO_TARGET_DIR=~/agentd-target \
-  AGENTD_REQUIRE_DOCKER=1 AGENTD_REQUIRE_GVISOR=${AGENTD_REQUIRE_GVISOR:-1} \
+"${SSH[@]}" "cd ~/fortling && source ~/.cargo/env && \
+  CARGO_TARGET_DIR=~/fortling-target \
+  FORTLING_REQUIRE_DOCKER=1 FORTLING_REQUIRE_GVISOR=${FORTLING_REQUIRE_GVISOR:-1} \
   CARGO_TERM_COLOR=never cargo test $(printf '%q ' "$@")"
