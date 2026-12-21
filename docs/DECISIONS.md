@@ -1027,7 +1027,7 @@ Activity and Access (the resolved spec in plain words, `lib/access.ts`); and
 Settings as a full view with sections and a row editor for lists. Connect,
 approval and the new-agent.yaml review were text drawn in the terminal pane;
 they are now sheets over the window. The preview is a separate native webview
-drawn above the page (D35), so it is hidden while a sheet, the project menu or
+drawn above the page (D44), so it is hidden while a sheet, the project menu or
 Settings is open; otherwise it would show through.
 
 Also new: the last 8 projects opened are listed on the welcome screen and in
