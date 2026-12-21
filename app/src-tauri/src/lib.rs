@@ -166,14 +166,13 @@ fn ui_log(message: String) {
     eprintln!("[agentd ui] {message}");
 }
 
-#[tauri::command]
-fn resolve_spec(repo: String, profile: Option<String>) -> Result<ResolvedView, String> {
-    let path = PathBuf::from(repo).join(agentd_spec::SPEC_FILE_NAME);
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    // As the daemon will apply it: with the user's agent sign-in (M5.5) from
-    // the agent catalog in use (M5.6).
+/// The user's settings and agent catalog, as the daemon reads them.
+fn user_settings_and_catalog() -> (
+    agentd_spec::auth::UserSettings,
+    agentd_spec::catalog::Loaded,
+) {
     let state = agentd_client::paths::state_dir().ok();
-    let settings: agentd_spec::auth::UserSettings = state
+    let settings = state
         .as_ref()
         .and_then(|d| std::fs::read(d.join("settings.json")).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -187,6 +186,184 @@ fn resolve_spec(repo: String, profile: Option<String>) -> Result<ResolvedView, S
             warnings: vec![],
         },
     };
+    (settings, catalog)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RepoCheck {
+    /// The folder, canonical.
+    dir: String,
+    has_spec: bool,
+}
+
+/// Whether a folder exists and has an agent.yaml. Nothing is read from it.
+#[tauri::command]
+fn repo_check(repo: String) -> Result<RepoCheck, String> {
+    let dir = std::fs::canonicalize(&repo).map_err(|e| format!("{repo}: {e}"))?;
+    if !dir.is_dir() {
+        return Err(format!("{} is not a folder", dir.display()));
+    }
+    Ok(RepoCheck {
+        has_spec: dir.join(agentd_spec::SPEC_FILE_NAME).is_file(),
+        dir: dir.display().to_string(),
+    })
+}
+
+#[derive(Serialize)]
+struct AgentChoice {
+    name: String,
+    label: String,
+}
+
+#[derive(Serialize)]
+struct InitPreview {
+    agent: String,
+    /// Every catalog agent, to choose from.
+    agents: Vec<AgentChoice>,
+    /// The starter agent.yaml, for review; pass back to `init_save`.
+    text: String,
+}
+
+/// The starter agent.yaml `agentd init` would write for `agent` (default: the
+/// first catalog agent, Claude Code if present). Nothing is written.
+fn init_render(dir: &std::path::Path, agent: Option<&str>) -> Result<InitPreview, String> {
+    let (_, loaded) = user_settings_and_catalog();
+    let catalog = &loaded.catalog;
+    let name = match agent {
+        Some(a) => a.to_string(),
+        None if catalog.agent("claude-code").is_some() => "claude-code".into(),
+        None => catalog
+            .agents
+            .keys()
+            .next()
+            .cloned()
+            .ok_or("the agent catalog has no agents")?,
+    };
+    let entry = catalog
+        .agent(&name)
+        .ok_or_else(|| format!("unknown agent '{name}'"))?;
+    let text = agentd_spec::init::render(&agentd_spec::init::detect(dir), &name, entry);
+    // Never offer a file we would reject ourselves.
+    agentd_spec::resolve(&text, None)
+        .map_err(|e| format!("the generated agent.yaml failed validation (bug): {e}"))?;
+    Ok(InitPreview {
+        agents: catalog
+            .agents
+            .iter()
+            .map(|(n, a)| AgentChoice {
+                name: n.clone(),
+                label: a.label.clone(),
+            })
+            .collect(),
+        agent: name,
+        text,
+    })
+}
+
+#[tauri::command]
+fn init_preview(repo: String, agent: Option<String>) -> Result<InitPreview, String> {
+    let path = spec_path_of(&repo)?;
+    if path.exists() {
+        return Err(format!("{} already exists", path.display()));
+    }
+    init_render(path.parent().unwrap(), agent.as_deref())
+}
+
+/// Write the starter shown by `init_preview`. It is rendered again here, not
+/// taken from the UI, and written only if it still matches `text` (what the
+/// person reviewed) and no agent.yaml exists yet.
+#[tauri::command]
+fn init_save(repo: String, agent: String, text: String) -> Result<(), String> {
+    use std::io::Write;
+    let path = spec_path_of(&repo)?;
+    let now = init_render(path.parent().unwrap(), Some(&agent))?;
+    if now.text != text {
+        return Err("the repository changed since agent.yaml was shown; review it again".into());
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("{} already exists", path.display()),
+            _ => format!("{}: {e}", path.display()),
+        })?;
+    f.write_all(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The project the app opens at launch: the last one opened with an agent.yaml.
+#[derive(Serialize, serde::Deserialize)]
+struct LastProject {
+    repo: String,
+    profile: Option<String>,
+}
+
+fn last_project_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    Ok(app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?
+        .join("last-project.json"))
+}
+
+#[tauri::command]
+fn last_project_get(app: tauri::AppHandle) -> Option<LastProject> {
+    let b = std::fs::read(last_project_path(&app).ok()?).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+/// Remember `repo` (or forget it: `None`).
+#[tauri::command]
+fn last_project_set(
+    app: tauri::AppHandle,
+    repo: Option<String>,
+    profile: Option<String>,
+) -> Result<(), String> {
+    let path = last_project_path(&app)?;
+    let Some(repo) = repo else {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    };
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let profile = profile.filter(|p| !p.is_empty());
+    let body = serde_json::to_vec(&LastProject { repo, profile }).map_err(|e| e.to_string())?;
+    std::fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The standard menu, with Open Project… and Close Project at the top of
+/// File. Choosing one sends a `menu` event (the item's id) to the main webview.
+fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+    let menu = Menu::default(app)?;
+    let open = MenuItem::with_id(app, "open-project", "Open Project…", true, Some("CmdOrCtrl+O"))?;
+    let close = MenuItem::with_id(app, "close-project", "Close Project", true, None::<&str>)?;
+    let file = menu.items()?.into_iter().find_map(|i| {
+        i.as_submenu()
+            .filter(|s| s.text().is_ok_and(|t| t == "File"))
+            .cloned()
+    });
+    match file {
+        Some(file) => file.prepend_items(&[&open, &close, &PredefinedMenuItem::separator(app)?])?,
+        // Linux: the default menu has no File menu.
+        None => menu.prepend(&Submenu::with_items(app, "File", true, &[&open, &close])?)?,
+    }
+    Ok(menu)
+}
+
+#[tauri::command]
+fn resolve_spec(repo: String, profile: Option<String>) -> Result<ResolvedView, String> {
+    let path = PathBuf::from(repo).join(agentd_spec::SPEC_FILE_NAME);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // As the daemon will apply it: with the user's agent sign-in (M5.5) from
+    // the agent catalog in use (M5.6).
+    let (settings, catalog) = user_settings_and_catalog();
     let (resolved, _, mut warnings) = agentd_spec::resolve_for(
         &text,
         profile.as_deref(),
@@ -605,6 +782,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Terminals::default())
         .manage(PreviewPort::default())
+        .menu(app_menu)
+        .on_menu_event(|app, event| {
+            use tauri::Emitter;
+            let id = event.id().as_ref();
+            if id == "open-project" || id == "close-project" {
+                let _ = app.emit_to("main", "menu", id);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             ui_log,
             agents_list,
@@ -612,6 +797,11 @@ pub fn run() {
             auth_list,
             auth_connect,
             resolve_spec,
+            repo_check,
+            init_preview,
+            init_save,
+            last_project_get,
+            last_project_set,
             open_repo,
             session_log,
             allow_host_preview,

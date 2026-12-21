@@ -4,6 +4,7 @@
     layerLabel,
     type AgentAuthStatus,
     type Change,
+    type InitPreview,
     type ResolvedView,
     type SessionStatus,
   } from "./lib/backend";
@@ -11,6 +12,7 @@
   import Preview from "./lib/Preview.svelte";
   import Settings from "./lib/Settings.svelte";
   import Terminal from "./lib/Terminal.svelte";
+  import { onMount } from "svelte";
 
   let repo = $state("");
   let profile = $state("");
@@ -33,6 +35,79 @@
   let secret = $state("");
   // Bottom drawer: the session's activity log, the settings form, or the resolved spec.
   let drawer = $state<"activity" | "settings" | "spec">("activity");
+  // A repo without agent.yaml: the starter `agentd init` would write, for review.
+  let init = $state<InitPreview | null>(null);
+
+  onMount(() => {
+    let unlisten: (() => void) | undefined;
+    backend
+      .onMenu((action) => (action === "open-project" ? pick() : closeProject(true)))
+      .then((u) => (unlisten = u))
+      .catch((err) => (error = String(err)));
+    restore();
+    return () => unlisten?.();
+  });
+
+  // At launch, reopen the last project that opened with an agent.yaml. Only
+  // opened, as when chosen: nothing runs until Start (D59).
+  async function restore() {
+    const last = await backend.lastProject().catch(() => null);
+    if (!last || repo) return;
+    const c = await backend.repoCheck(last.repo).catch(() => null);
+    if (!c?.hasSpec) {
+      // Moved, deleted, or its agent.yaml is gone: start empty.
+      backend.setLastProject(null, null).catch(() => {});
+      return;
+    }
+    repo = last.repo;
+    profile = last.profile ?? "";
+    await openOnly();
+  }
+
+  /** Close the project in this window. A running agent keeps running in the
+   * daemon, as when the window closes. `forget`: don't reopen it at launch. */
+  function closeProject(forget: boolean) {
+    repo = "";
+    profile = "";
+    view = null;
+    auth = null;
+    session = null;
+    sessionRepo = "";
+    notes = [];
+    approval = null;
+    connecting = false;
+    init = null;
+    error = null;
+    latest = null;
+    installed = null;
+    if (forget) backend.setLastProject(null, null).catch(() => {});
+  }
+
+  async function chooseInitAgent(agent: string) {
+    loading = true;
+    try {
+      init = await backend.initPreview(repo, agent);
+    } catch (err) {
+      error = String(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function createSpec() {
+    if (!init) return;
+    loading = true;
+    error = null;
+    try {
+      await backend.initSave(repo, init.agent, init.text);
+    } catch (err) {
+      error = String(err);
+      return;
+    } finally {
+      loading = false;
+    }
+    await openOnly();
+  }
 
   // After agent.yaml is saved (Settings, "Allow this host"): show the new
   // resolved spec. A running session picks the change up at the next Start,
@@ -145,6 +220,7 @@
     error = null;
     approval = null;
     connecting = false;
+    init = null;
     if (session && sessionRepo !== repo) {
       session = null;
       notes = [];
@@ -155,8 +231,17 @@
       return;
     }
     try {
+      const c = await backend.repoCheck(repo);
+      if (!c.hasSpec) {
+        // Offer the starter agent.yaml; declining closes the project.
+        view = null;
+        auth = null;
+        init = await backend.initPreview(repo, null);
+        return;
+      }
       view = await backend.resolveSpec(repo, profile || null);
       await loadAuth();
+      backend.setLastProject(c.dir, profile || null).catch(() => {});
     } catch (err) {
       view = null;
       auth = null;
@@ -201,7 +286,7 @@
       <button type="button" onclick={pick} disabled={loading}>Choose repository…</button>
       <input placeholder="Repository path" bind:value={repo} onchange={openOnly} required />
       <input placeholder="Profile (optional)" bind:value={profile} onchange={openOnly} class="narrow" />
-      <button type="submit" disabled={loading}>{loading ? "Starting…" : "Start"}</button>
+      <button type="submit" disabled={loading || !view}>{loading ? "Starting…" : "Start"}</button>
     </form>
     {#if session}
       <p class="session">
@@ -239,7 +324,26 @@
 
   <main>
     <section class="terminal" aria-label="Agent terminal">
-      {#if connecting && auth}
+      {#if init}
+        <div class="approval init" role="dialog" aria-label="Create agent.yaml">
+          <h2>This repository has no agent.yaml</h2>
+          <p>
+            agent.yaml says which agent runs here and what its sandbox may reach. This starter was made from what's in
+            the repository. Review it before creating it; you can change it later in Settings.
+          </p>
+          <label class="agent-choice">
+            Agent
+            <select value={init.agent} onchange={(e) => chooseInitAgent(e.currentTarget.value)} disabled={loading}>
+              {#each init.agents as a}<option value={a.name}>{a.label}</option>{/each}
+            </select>
+          </label>
+          <pre class="yaml">{init.text}</pre>
+          <div class="actions">
+            <button onclick={createSpec} disabled={loading}>Create agent.yaml</button>
+            <button onclick={() => closeProject(false)} disabled={loading}>Don't create (close project)</button>
+          </div>
+        </div>
+      {:else if connecting && auth}
         {@const chosen = auth.credentials.find((c) => c.id === credential)}
         <form class="approval" onsubmit={connect} aria-label="Connect {auth.label}">
           <h2>Connect {auth.label}</h2>
@@ -296,7 +400,7 @@
         {/key}
       {:else}
         <p class="placeholder">
-          {view ? "Click Start to run the agent in its sandbox." : "Choose a repository with an agent.yaml to start its agent."}
+          {view ? "Click Start to run the agent in its sandbox." : "Open a repository (File › Open Project…) to start its agent."}
         </p>
       {/if}
     </section>
@@ -397,6 +501,24 @@
   .approval {
     padding: 16px;
     color: var(--term-fg);
+  }
+  .init {
+    height: 100%;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+  }
+  .agent-choice {
+    margin-bottom: 8px;
+  }
+  .yaml {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    margin: 0 0 10px;
+    padding: 8px;
+    font-size: 12px;
+    border: 1px solid var(--border);
   }
   .approval h2 {
     margin: 0 0 4px;

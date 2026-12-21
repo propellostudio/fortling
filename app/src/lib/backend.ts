@@ -2,6 +2,7 @@
 // will later run as a web console against the daemon's HTTP API, so keep every
 // host call behind this interface.
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 export type Layer =
@@ -152,7 +153,38 @@ export interface Bounds {
   height: number;
 }
 
+/** A folder, canonical, and whether it has an agent.yaml. */
+export interface RepoCheck {
+  dir: string;
+  hasSpec: boolean;
+}
+
+/** The starter agent.yaml for a repo without one, for review. */
+export interface InitPreview {
+  agent: string;
+  agents: { name: string; label: string }[];
+  text: string;
+}
+
+export interface LastProject {
+  repo: string;
+  profile: string | null;
+}
+
+/** App menu items the UI acts on. */
+export type MenuAction = "open-project" | "close-project";
+
 export interface Backend {
+  repoCheck(repo: string): Promise<RepoCheck>;
+  /** The agent.yaml `agentd init` would write (`agent` null: the default agent). Nothing is written. */
+  initPreview(repo: string, agent: string | null): Promise<InitPreview>;
+  /** Write that agent.yaml, if it is still what `text` shows and none exists yet. */
+  initSave(repo: string, agent: string, text: string): Promise<void>;
+  /** The project to open at launch: the last one opened with an agent.yaml. */
+  lastProject(): Promise<LastProject | null>;
+  setLastProject(repo: string | null, profile: string | null): Promise<void>;
+  /** Calls `f` for each app menu action; returns an unsubscribe function. */
+  onMenu(f: (action: MenuAction) => void): Promise<() => void>;
   resolveSpec(repo: string, profile: string | null): Promise<ResolvedView>;
   /** Native folder picker; null if cancelled. */
   pickRepo(): Promise<string | null>;
@@ -192,6 +224,12 @@ export interface Backend {
 }
 
 const tauriBackend: Backend = {
+  repoCheck: (repo) => invoke<RepoCheck>("repo_check", { repo }),
+  initPreview: (repo, agent) => invoke<InitPreview>("init_preview", { repo, agent }),
+  initSave: (repo, agent, text) => invoke("init_save", { repo, agent, text }),
+  lastProject: () => invoke<LastProject | null>("last_project_get"),
+  setLastProject: (repo, profile) => invoke("last_project_set", { repo, profile }),
+  onMenu: (f) => listen<MenuAction>("menu", (e) => f(e.payload)),
   resolveSpec: (repo, profile) => invoke<ResolvedView>("resolve_spec", { repo, profile }),
   pickRepo: async () => {
     const picked = await openDialog({ directory: true, multiple: false, title: "Choose a repository" });
@@ -231,6 +269,12 @@ const tauriBackend: Backend = {
 
 const noBackend = () => Promise.reject(new Error("No backend: run inside the desktop app."));
 const unavailable: Backend = {
+  repoCheck: noBackend,
+  initPreview: noBackend,
+  initSave: noBackend,
+  lastProject: async () => null,
+  setLastProject: async () => {},
+  onMenu: async () => () => {},
   resolveSpec: noBackend,
   pickRepo: noBackend,
   openRepo: noBackend,

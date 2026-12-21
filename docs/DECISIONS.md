@@ -984,3 +984,25 @@ only ever failed ("connection closed before message completed"). The Docker
 driver drops listeners on 127.0.0.11 before reporting ports. The sandbox does
 not use that resolver (its DNS is the egress proxy, D29), so nothing else
 changes.
+
+## D62. A repo without agent.yaml: the app offers the starter for review
+
+Opening a folder with no agent.yaml used to fail at Start ("run `agentd init`
+there first"). Now the app shows the starter `agentd init` would write (same
+detection and template, with an agent picker from the catalog) and writes it
+only when the person clicks Create agent.yaml. "Don't create" closes the
+project. As with "Allow this host" (D56), the file is rendered again in the
+backend rather than taken from the UI, and written only if it matches what was
+shown and no agent.yaml exists yet (`create_new`).
+
+## D63. The app reopens the last project; File has Open and Close Project
+
+At launch the app opens (D59: opens, does not start) the last project that
+opened with a valid agent.yaml, with its profile. It is kept in
+`last-project.json` in the app's config folder, not in the daemon: it is a
+window preference, not repo or session state. If that folder or its agent.yaml
+is gone, the app starts empty and forgets it. File › Open Project… (Cmd/Ctrl+O)
+and Close Project are added to Tauri's default menu, so Edit (copy, paste) and
+Window keep working. Closing a project detaches, as closing the window does: an
+agent that was started keeps running in the daemon. Close Project also forgets
+the project for the next launch; declining to create agent.yaml does not.
