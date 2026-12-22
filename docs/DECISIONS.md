@@ -1035,3 +1035,34 @@ the project menu (with Running from the daemon's session list); a project that
 is already running when opened shows its terminal without Start; Stop calls
 `POST /v1/sessions/{id}/stop`; and a folder dropped on the window opens. Fonts
 are the system's: the CSP allows no web fonts.
+
+## D66. Start makes the helper image; it is static binaries on `scratch`
+
+The helper image (`fortling-proxy`: the egress proxy that runs beside each
+sandbox, and the preview relay copied into sandboxes) had to be built by hand
+with `scripts/build-images.sh` before the first Start, which failed otherwise.
+It still is never pulled (D34): a registry name, Docker Hub's or npm's, could
+be taken by someone else, and this image holds the real secrets and enforces
+the allowlist. Instead fortling makes it itself, on the first Start of a
+session that needs the proxy or previews:
+
+- **Static binaries, no OS.** The proxy and relay are built for musl, fully
+  static (`rust:1-alpine`, `+crt-static`), into a `FROM scratch` image: no
+  shell, libc or other files. musl resolves names itself from the
+  `/etc/resolv.conf` Docker mounts, and the proxy's TLS roots are compiled in.
+- **Releases** compile the Linux binaries (amd64, arm64) into `fortling`
+  (`build.rs`, `FORTLING_HELPER_BINARIES`, made by `scripts/build-helpers.sh`).
+  Start sends them with a four-line Dockerfile and the engine assembles the
+  image offline in about a second, for the architecture the engine reports.
+  The tag carries a hash of the binaries (`fortling-proxy:<version>-<hash>`),
+  so an image from another build is never reused.
+- **Development builds** carry no binaries and build `images/proxy/Dockerfile`
+  from the checkout they were built in (Cargo manifests and `crates/`,
+  `app/src-tauri/` without build output): a few minutes, once. The engine API
+  runs the classic builder, so the daemon drops the BuildKit-only
+  `--mount=type=cache` options. The tag is `fortling-proxy:<version>`, the
+  one `scripts/build-images.sh` (CI, the test VM) also makes; after changing
+  the proxy, remove that image or rerun the script.
+- Only Start builds, one build at a time. Background recreation does not (from
+  source it takes minutes); a missing image there is an error that says Start
+  builds it. `FORTLING_PROXY_IMAGE` still names an image to use as is.

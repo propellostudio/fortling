@@ -392,7 +392,11 @@ async fn sessions_list() -> Result<Vec<SessionStatus>, String> {
 /// Stop a session's sandbox (kept; Start runs it again).
 #[tauri::command]
 async fn session_stop(session: String) -> Result<SessionStatus, String> {
-    if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    if session.is_empty()
+        || !session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
         return Err("invalid session id".into());
     }
     client()?

@@ -680,7 +680,7 @@ impl DockerDriver {
             .is_err()
         {
             return Err(DriverError::Unavailable(format!(
-                "fortling helper image '{image}' is not present in the Docker engine; build it with scripts/build-images.sh"
+                "fortling helper image '{image}' is not present in the Docker engine; Start builds it (or run scripts/build-images.sh)"
             )));
         }
         // Read the file out of a container that is created but never started.
@@ -743,7 +743,7 @@ impl DockerDriver {
             .is_err()
         {
             return Err(DriverError::Unavailable(format!(
-                "egress proxy image '{}' is not present in the Docker engine; build it with scripts/build-images.sh",
+                "egress proxy image '{}' is not present in the Docker engine; Start builds it (or run scripts/build-images.sh)",
                 p.image
             )));
         }
@@ -787,6 +787,13 @@ impl SandboxDriver for DockerDriver {
             unavailable: vec![],
             snapshot: false,
             port_forward: true,
+            arch: self
+                .docker
+                .version()
+                .await
+                .ok()
+                .and_then(|v| v.arch)
+                .map(|a| go_arch(&a)),
         };
         if gvisor {
             caps.isolation.push(Isolation::Gvisor);
@@ -1092,6 +1099,14 @@ impl SandboxDriver for DockerDriver {
         })
     }
 
+    async fn has_image(&self, tag: &str) -> Result<bool> {
+        Ok(self
+            .docker
+            .inspect_image(tag, None::<bollard::query_parameters::InspectImageOptions>)
+            .await
+            .is_ok())
+    }
+
     async fn build_image(&self, req: &BuildRequest) -> Result<bool> {
         if self
             .docker
@@ -1111,6 +1126,25 @@ impl SandboxDriver for DockerDriver {
         h.set_size(req.dockerfile.len() as u64);
         b.append_data(&mut h, "Dockerfile", req.dockerfile.as_bytes())
             .map_err(|e| DriverError::Runtime(format!("packing the build: {e}")))?;
+        for f in &req.files {
+            if f.path == "Dockerfile"
+                || f.path.starts_with('/')
+                || f.path
+                    .split('/')
+                    .any(|c| c.is_empty() || c == "." || c == "..")
+            {
+                return Err(DriverError::InvalidSpec(format!(
+                    "build file path '{}' is not a plain relative path",
+                    f.path
+                )));
+            }
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_mode(f.mode);
+            h.set_size(f.data.len() as u64);
+            b.append_data(&mut h, &f.path, f.data.as_slice())
+                .map_err(|e| DriverError::Runtime(format!("packing the build: {e}")))?;
+        }
         let context = b
             .into_inner()
             .map_err(|e| DriverError::Runtime(format!("packing the build: {e}")))?;
@@ -1297,6 +1331,15 @@ impl ExecControl for DockerExec {
 
 /// Parse Docker's RFC 3339 timestamps (`2026-12-17T10:00:00.123456789Z`). Returns
 /// `None` for Docker's zero time (`0001-01-01T00:00:00Z`) and anything unparsable.
+/// Go's name for a CPU architecture (Docker reports Go's, but be lenient).
+fn go_arch(a: &str) -> String {
+    match a {
+        "x86_64" => "amd64".into(),
+        "aarch64" => "arm64".into(),
+        other => other.into(),
+    }
+}
+
 /// The `fortling-relay` file from a `GET /containers/{id}/archive` tarball.
 fn relay_from_archive(archive: &[u8]) -> Result<Vec<u8>> {
     use std::io::Read;
@@ -1320,7 +1363,7 @@ fn relay_from_archive(archive: &[u8]) -> Result<Vec<u8>> {
         }
     }
     Err(DriverError::Runtime(
-        "the helper image has no /fortling-relay: rebuild it with scripts/build-images.sh".into(),
+        "the helper image has no /fortling-relay: remove it (docker rmi) and Start again to rebuild it".into(),
     ))
 }
 

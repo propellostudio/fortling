@@ -49,6 +49,7 @@ fn env(yaml: &str) -> Env {
             tick: Duration::from_secs(3600),
             home: None,
             proxy_image: "fortling-proxy:test".into(),
+            helper: None,
             secrets: Arc::new(MemoryStore::default()),
             test_upstream_roots_pem: None,
             catalog_keys: vec![public],

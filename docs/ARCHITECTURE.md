@@ -51,6 +51,10 @@ crates/
                              127.0.0.1:7770, host rewrite, WebSocket pass-through (D43)
     src/lifecycle.rs         up/status/stop/down/exec/attach/logs commands
     src/fetch.rs             HTTPS GET for `fortling catalog update <url>`
+    src/helpers.rs           the helper image, made on first Start: from compiled-in
+                             static binaries (releases) or from source (D66)
+    build.rs                 compiles in the helper binaries named by
+                             FORTLING_HELPER_BINARIES (scripts/build-helpers.sh)
     src/activity.rs          the session log: append/tail/categories, workspace
                              watchers, the in-sandbox command hook and collector
 app/                         Tauri 2 + Svelte 5 desktop app
@@ -65,7 +69,7 @@ app/                         Tauri 2 + Svelte 5 desktop app
   src-tauri/                 Tauri backend: a daemon client over the Unix socket;
                              commands allowlisted in build.rs + capabilities (D37)
     src/preview.rs           the IPC-less preview child webview (D44)
-images/proxy/Dockerfile      The helper image: proxy + relay (built locally, never pulled; D34)
+images/proxy/Dockerfile      The helper image: static proxy + relay on `scratch` (never pulled; D34, D66)
 images/node-24/Dockerfile    base/node-24 with the agent CLIs (built locally; D39)
 testdata/                    Fixture repos (nextjs-sample, ...); preview-ipc-probe/
                              (the M4 manual security check)
@@ -291,6 +295,8 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
   sides, recording upstreams): substitution only for bound hosts, scrubbing,
   tunnelling, blocking, Host/SNI mismatch, plain HTTP, opt-ins, DNS, live
   tightening, refused loopback/metadata addresses.
+- `crates/fortling/tests/helper.rs`: Start makes the helper image once, only
+  when a session needs the proxy or previews, for the engine's architecture (D66).
 - `crates/fortling/tests/egress.rs`: the daemon's egress handling against the fake
   driver (placeholders, config pushes, missing secrets, live edits, proxy crash,
   daemon restart, log).

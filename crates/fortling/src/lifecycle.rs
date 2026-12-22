@@ -34,10 +34,24 @@ pub async fn daemon() -> Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(10_000);
     let registry = fortling::default_registry()?;
-    let proxy_image = std::env::var("FORTLING_PROXY_IMAGE")
+    // A custom proxy image is the caller's to provide; otherwise Start makes
+    // the helper image this build knows how to (D66).
+    let (proxy_image, helper) = match std::env::var("FORTLING_PROXY_IMAGE")
         .ok()
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(fortling::daemon::default_proxy_image);
+    {
+        Some(image) => (image, None),
+        None => match fortling::helpers::HelperImage::for_this_build() {
+            Some(h) => (h.tag.clone(), Some(h)),
+            None => {
+                tracing::warn!(
+                    "this fortling carries no helper binaries and its source tree is gone: Start needs {} to exist (scripts/build-images.sh)",
+                    fortling::daemon::default_proxy_image()
+                );
+                (fortling::daemon::default_proxy_image(), None)
+            }
+        },
+    };
     let test_upstream_roots_pem = match std::env::var_os("FORTLING_TEST_UPSTREAM_CA_FILE") {
         Some(p) => {
             tracing::warn!(file = ?p, "tests only: egress proxies will also trust this CA for upstream TLS");
@@ -54,6 +68,7 @@ pub async fn daemon() -> Result<()> {
             tick: Duration::from_millis(tick_ms),
             home: fortling::paths::home(),
             proxy_image,
+            helper,
             secrets: std::sync::Arc::new(fortling_secrets::SystemStore),
             test_upstream_roots_pem,
             catalog_keys: vec![],

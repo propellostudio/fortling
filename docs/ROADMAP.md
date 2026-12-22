@@ -25,9 +25,10 @@ those lists and from trying the MVP.
 - [ ] **Development signing on macOS:** a script that signs each local build
       with a self-signed code-signing certificate the developer creates, so
       "Always Allow" survives rebuilds.
-- [ ] **The helper image** (egress proxy and preview relay) is built locally by
-      `scripts/build-images.sh` and never pulled (D34). Build it on first use,
-      or ship it with the release, so users don't run a script.
+- [ ] **Release builds carry the helper binaries:** run `scripts/build-helpers.sh`
+      in the release workflow and build `fortling` with
+      `FORTLING_HELPER_BINARIES` set, so first Start assembles the helper image
+      in a second instead of compiling it (D66).
 - [ ] **Pin base images by digest** (`node:24-bookworm-slim`,
       `python:3.13-slim-bookworm`, `golang:1.25-bookworm`); they're pinned by tag.
 - [ ] **Agent catalog signing.** The maintainers create the signing key pair

@@ -93,6 +93,7 @@ pub fn base_build(name: &str) -> Option<BuildRequest> {
         tag: base_tag(name)?,
         dockerfile: dockerfile.to_string(),
         labels: BTreeMap::from([(LABEL_CATALOG.into(), name.into())]),
+        files: vec![],
     })
 }
 
@@ -137,6 +138,7 @@ pub fn agent_build(base: &str, name: &str, agent: &Agent, version: &str) -> Resu
             (LABEL_AGENT.into(), name.into()),
             (LABEL_AGENT_VERSION.into(), version.into()),
         ]),
+        files: vec![],
     })
 }
 

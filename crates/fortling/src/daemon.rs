@@ -46,6 +46,9 @@ pub struct Config {
     pub home: Option<PathBuf>,
     /// Image (or driver artefact) that runs `fortling-proxy`.
     pub proxy_image: String,
+    /// How Start makes `proxy_image` when it is missing (D66). `None`: it
+    /// must exist already (a custom `FORTLING_PROXY_IMAGE`, tests).
+    pub helper: Option<crate::helpers::HelperImage>,
     /// Where real secret values come from.
     pub secrets: Arc<dyn SecretStore>,
     /// Tests only: extra roots the proxies trust for upstream TLS.
@@ -57,7 +60,8 @@ pub struct Config {
     pub activity_poll: Duration,
 }
 
-/// The default proxy image: built locally from this repository, never pulled.
+/// The proxy image when this build cannot make one: the tag
+/// scripts/build-images.sh builds. Never pulled.
 pub fn default_proxy_image() -> String {
     format!("fortling-proxy:{}", env!("CARGO_PKG_VERSION"))
 }
@@ -162,6 +166,8 @@ pub struct Daemon {
     /// reused by background work so only `up` (Start) reads the keychain
     /// (D60). Memory only; lost when the daemon restarts.
     secret_values: StdMutex<HashMap<String, HashMap<String, String>>>,
+    /// One helper image build at a time (two Starts at once build it once).
+    helper_build: Mutex<()>,
 }
 
 /// Digest of a resolved spec, used to bind an approval to exactly what was shown.
@@ -238,6 +244,7 @@ impl Daemon {
             workspaces: activity::Workspaces::default(),
             secret_values: StdMutex::default(),
             previews: preview::Previews::default(),
+            helper_build: Mutex::new(()),
         }))
     }
 
@@ -327,6 +334,43 @@ impl Daemon {
                 self.registry.names().join(", ")
             )
         })
+    }
+
+    /// Make fortling's helper image (egress proxy, preview relay) if `spec`
+    /// needs it and the runtime does not have it (D66). Only Start does this:
+    /// from source it takes minutes, too long for background work.
+    async fn ensure_helper(
+        &self,
+        driver: &dyn SandboxDriver,
+        spec: &ResolvedSpec,
+        actions: &mut Vec<String>,
+    ) -> Result<()> {
+        let Some(h) = &self.cfg.helper else {
+            return Ok(());
+        };
+        if !egress::needs_proxy(spec) && !sandbox::wants_previews(spec) {
+            return Ok(());
+        }
+        let _one = self.helper_build.lock().await;
+        if driver.has_image(&h.tag).await? {
+            return Ok(());
+        }
+        let arch = driver
+            .capabilities()
+            .await
+            .context("querying driver capabilities")?
+            .arch;
+        let req = h.request(arch.as_deref())?;
+        if h.compiles() {
+            tracing::info!(image = %h.tag, "building fortling's helper image from source: first Start only, a few minutes");
+        }
+        driver
+            .build_image(&req)
+            .await
+            .with_context(|| format!("making fortling's helper image {}", h.tag))?;
+        tracing::info!(image = %h.tag, "helper image ready");
+        actions.push(format!("built helper image {}", h.tag));
+        Ok(())
     }
 
     async fn host_context(&self, driver: &dyn SandboxDriver) -> Result<HostContext> {
@@ -629,6 +673,8 @@ impl Daemon {
         )
         .await
         .map_err(UpError::Invalid)?;
+        self.ensure_helper(driver.as_ref(), &spec, &mut build_actions)
+            .await?;
         let mut sessions = self.sessions.lock().await;
         // Switching drivers: remove the sandbox from the old one first.
         if let Some(old) = &existing

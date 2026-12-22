@@ -107,7 +107,6 @@ There are no release builds yet, so build from source:
 ```sh
 git clone <this repo> fortling && cd fortling
 cargo build                          # target/debug/fortling
-scripts/build-images.sh              # once: the egress proxy and preview relay image
 target/debug/fortling daemon &         # keep it running
 
 # Sign in once (per user, not per repo). The token goes to your keychain.
@@ -116,7 +115,7 @@ target/debug/fortling auth connect claude-code
 
 cd ~/code/your-project
 /path/to/fortling/target/debug/fortling init     # writes agent.yaml
-/path/to/fortling/target/debug/fortling up       # builds (1–3 min the first time) and starts
+/path/to/fortling/target/debug/fortling up       # builds images (a few minutes the first time) and starts
 /path/to/fortling/target/debug/fortling attach   # the agent's terminal; Ctrl-] detaches
 ```
 
@@ -200,7 +199,7 @@ cargo deny check                             # licenses and advisories
 # Docker + gVisor suites (Linux with Docker; set FORTLING_REQUIRE_GVISOR=1 to require gVisor):
 scripts/build-images.sh
 FORTLING_REQUIRE_DOCKER=1 cargo test -p fortling --test lifecycle --test security \
-  --test agent --test preview_docker --test cache_docker --test activity_docker \
+  --test agent --test preview_docker --test cache_docker --test activity_docker --test helper_docker \
   -- --test-threads=1
 # On macOS, run them in a Linux VM: docs/TEST_VM.md
 

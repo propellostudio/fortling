@@ -59,7 +59,7 @@ jobs:
       - name: Build the fortling helper image (proxy + relay)
         run: scripts/build-images.sh
       # The M2 security suite is release-blocking.
-      - run: cargo test -p fortling --test lifecycle --test security --test agent --test preview_docker --test cache_docker --test activity_docker -- --nocapture --test-threads=1
+      - run: cargo test -p fortling --test lifecycle --test security --test agent --test preview_docker --test cache_docker --test activity_docker --test helper_docker -- --nocapture --test-threads=1
 
   frontend:
     name: App frontend

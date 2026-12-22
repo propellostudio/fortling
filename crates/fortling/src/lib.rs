@@ -5,6 +5,7 @@ pub mod activity;
 pub mod daemon;
 pub mod egress;
 pub mod fetch;
+pub mod helpers;
 pub mod images;
 pub mod preview;
 pub mod sandbox;

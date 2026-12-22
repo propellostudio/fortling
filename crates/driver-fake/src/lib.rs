@@ -273,6 +273,7 @@ impl SandboxDriver for FakeDriver {
             unavailable,
             snapshot: false,
             port_forward: true,
+            arch: Some("amd64".into()),
         })
     }
 
@@ -464,6 +465,10 @@ impl SandboxDriver for FakeDriver {
             output: stream::iter(chunks).boxed(),
             control,
         })
+    }
+
+    async fn has_image(&self, tag: &str) -> Result<bool> {
+        Ok(self.state.lock().unwrap().images.contains_key(tag))
     }
 
     async fn build_image(&self, req: &BuildRequest) -> Result<bool> {

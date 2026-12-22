@@ -104,14 +104,26 @@ pub struct VolumeMount {
     pub target: String,
 }
 
-/// An image to build on this machine from a Dockerfile with no build context.
-/// The build itself has network access (package installs); nothing from the
-/// sandbox or the host goes into it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An image to build on this machine from a Dockerfile and the files listed
+/// (fortling's own, never the sandbox's or the user's). The build itself has
+/// network access (package installs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildRequest {
     pub tag: String,
     pub dockerfile: String,
     pub labels: BTreeMap<String, String>,
+    /// Build context beside the Dockerfile.
+    #[serde(default)]
+    pub files: Vec<BuildFile>,
+}
+
+/// One file of a [`BuildRequest`]'s context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildFile {
+    /// Relative, `/`-separated.
+    pub path: String,
+    pub mode: u32,
+    pub data: Vec<u8>,
 }
 
 /// A tmpfs mount (scratch space that never touches the host).
@@ -269,6 +281,9 @@ pub struct Capabilities {
     pub snapshot: bool,
     /// `connect_port` works (previews).
     pub port_forward: bool,
+    /// CPU architecture images run on, as Go names it (`amd64`, `arm64`),
+    /// when the runtime says.
+    pub arch: Option<String>,
 }
 
 /// A byte stream to a TCP port inside a sandbox (see
@@ -371,6 +386,11 @@ pub trait SandboxDriver: Send + Sync {
 
     /// TCP ports processes in the sandbox are listening on.
     async fn list_listening_ports(&self, name: &str) -> Result<Vec<ListeningPort>>;
+
+    /// Whether an image with this tag exists locally (never pulls).
+    async fn has_image(&self, _tag: &str) -> Result<bool> {
+        Err(self.unsupported("has_image"))
+    }
 
     /// Build `req` unless an image with its tag already exists. Returns whether
     /// it built.
