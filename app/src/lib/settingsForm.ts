@@ -302,3 +302,32 @@ export function collectChanges(
   walk(fields);
   return { changes, errors };
 }
+
+/** A secret the user's agent sign-in adds (M5.5): in the resolved spec, never in agent.yaml. */
+export interface SignInSecret {
+  name: string;
+  from: string;
+  hosts: string[];
+}
+
+/**
+ * The secrets in a resolved spec that come from the user's sign-in layer, for
+ * a read-only row in the Secrets section: editing them there would write the
+ * user's credential reference into the repo's agent.yaml.
+ */
+export function signInSecrets(
+  resolved: { value: Record<string, unknown>; origins: Record<string, { layer: { kind: string } }> } | null,
+): SignInSecret[] {
+  const secrets = resolved?.value?.secrets;
+  if (!secrets || typeof secrets !== "object" || Array.isArray(secrets)) return [];
+  return Object.entries(secrets as Record<string, unknown>)
+    .filter(([name]) => resolved!.origins[`/secrets/${name.replaceAll("~", "~0").replaceAll("/", "~1")}/from`]?.layer.kind === "user")
+    .map(([name, s]) => {
+      const o = (s && typeof s === "object" ? s : {}) as Record<string, unknown>;
+      return {
+        name,
+        from: typeof o.from === "string" ? o.from : "",
+        hosts: Array.isArray(o.hosts) ? o.hosts.filter((h): h is string => typeof h === "string") : [],
+      };
+    });
+}

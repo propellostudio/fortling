@@ -435,7 +435,15 @@
   {#if !repo}
     <Welcome recent={projects.recent} onOpen={pick} onRecent={(r: RecentProject) => openPath(r.repo, r.profile ?? "")} />
   {:else if page === "settings" && view}
-    <Settings {repo} {name} profile={profile || null} onSaved={afterSaved} onBack={() => (page = "session")} />
+    <Settings
+      {repo}
+      {name}
+      profile={profile || null}
+      onSaved={afterSaved}
+      onBack={() => (page = "session")}
+      onSignIn={auth ? openConnect : undefined}
+      signInKey={auth ? `${auth.selected ?? ""}:${auth.credentials.map((c) => c.stored).join(",")}` : ""}
+    />
   {:else}
     <main>
       <section class="terminal" aria-label="Agent terminal">

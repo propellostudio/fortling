@@ -10,6 +10,7 @@
     collectChanges,
     initialDraft,
     keyOf,
+    signInSecrets,
     type Draft,
     type Field,
     type FieldChange,
@@ -22,7 +23,19 @@
     profile,
     onSaved,
     onBack,
-  }: { repo: string; name: string; profile: string | null; onSaved: () => void; onBack: () => void } = $props();
+    onSignIn,
+    signInKey = "",
+  }: {
+    repo: string;
+    name: string;
+    profile: string | null;
+    onSaved: () => void;
+    onBack: () => void;
+    /** Opens Connect, where the agent sign-in is changed. */
+    onSignIn?: () => void;
+    /** Changes when the sign-in does: the resolved view is read again (drafts stay). */
+    signInKey?: string;
+  } = $props();
 
   let view = $state<SettingsView | null>(null);
   let error = $state<string | null>(null);
@@ -38,6 +51,8 @@
   let saving = $state(false);
   /** The section shown: a top-level field's key, "general" or "resolved". */
   let section = $state("network");
+  /** Secrets the user's sign-in adds: shown in Secrets, read-only, never saved. */
+  let signIn = $derived(signInSecrets(view?.resolved ?? null));
 
   // Top-level agent.yaml keys, as the sections are called.
   const titles: Record<string, string> = {
@@ -71,6 +86,7 @@
   $effect(() => {
     void repo;
     void scope;
+    void signInKey;
     load();
   });
 
@@ -351,6 +367,20 @@
   {:else if f.kind === "dict"}
     <fieldset>
       {#if !top}<legend>{f.label}</legend>{/if}
+      {#if f.ptr === "/secrets"}
+        {#each signIn as s (s.name)}
+          <div class="field signin" aria-label="{s.name}, from your sign-in, read-only">
+            <div class="label">
+              <code>{s.name}</code>
+              <span class="badge">From your sign-in</span>
+            </div>
+            <p class="origin">
+              Sent only to {s.hosts.join(", ") || "no host"}. Your credential, not the project's, so it isn't saved
+              in agent.yaml{#if onSignIn} · <button class="linkbtn" onclick={onSignIn}>Change sign-in</button>{/if}
+            </p>
+          </div>
+        {/each}
+      {/if}
       {#each f.children ?? [] as c (c.key)}{@render node(c, false)}{/each}
       <div class="add">
         <input class="mono" placeholder="NEW_NAME" bind:value={newNames[f.key]} />
@@ -632,6 +662,18 @@
     padding: 4px 16px 8px;
     border: 1px solid var(--border);
     border-radius: 10px;
+  }
+  .signin .label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .badge {
+    font-size: 11px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    color: var(--accent-hover);
+    background: var(--accent-soft);
   }
   fieldset.removed {
     opacity: 0.5;

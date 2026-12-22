@@ -1066,3 +1066,14 @@ session that needs the proxy or previews:
 - Only Start builds, one build at a time. Background recreation does not (from
   source it takes minutes); a missing image there is an error that says Start
   builds it. `FORTLING_PROXY_IMAGE` still names an image to use as is.
+
+## D67. Settings › Secrets shows the sign-in's secret, read-only
+
+The agent sign-in (M5.5) adds a secret at resolve time, so the Secrets
+section, which lists only agent.yaml's entries, looked empty while the agent
+did get a credential. The section now also shows each secret whose `from`
+comes from the user layer: its name, the hosts it is sent to, "From your
+sign-in", and a link to Connect. It is not a form field: nothing in it is
+saved, since writing it would put the user's credential reference into the
+repo's agent.yaml. The view is read again when the sign-in changes; unsaved
+edits stay.

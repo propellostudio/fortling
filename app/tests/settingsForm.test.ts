@@ -9,6 +9,7 @@ import {
   keyOf,
   leaves,
   parse,
+  signInSecrets,
   type Draft,
   type Field,
 } from "../src/lib/settingsForm.ts";
@@ -97,4 +98,25 @@ test("only changed fields become changes", () => {
     { path: ["secrets", "NPM_TOKEN"], value: null },
   ]);
   assert.deepEqual(Object.keys(errors), [keyOf(["runtime", "resources", "memory"])]);
+});
+
+test("signInSecrets lists only secrets the sign-in layer added", () => {
+  const resolved = {
+    value: {
+      secrets: {
+        NPM_TOKEN: { from: "keychain://fortling/npm", hosts: ["registry.npmjs.org"] },
+        CLAUDE_CODE_OAUTH_TOKEN: { from: "keychain://fortling/claude-oauth-token", hosts: ["api.anthropic.com"] },
+      },
+    },
+    origins: {
+      "/secrets/NPM_TOKEN/from": { layer: { kind: "file" } },
+      "/secrets/CLAUDE_CODE_OAUTH_TOKEN/from": { layer: { kind: "user" } },
+      "/secrets/CLAUDE_CODE_OAUTH_TOKEN/hosts/0": { layer: { kind: "user" } },
+    },
+  };
+  assert.deepEqual(signInSecrets(resolved), [
+    { name: "CLAUDE_CODE_OAUTH_TOKEN", from: "keychain://fortling/claude-oauth-token", hosts: ["api.anthropic.com"] },
+  ]);
+  assert.deepEqual(signInSecrets(null), []);
+  assert.deepEqual(signInSecrets({ value: {}, origins: {} }), []);
 });
