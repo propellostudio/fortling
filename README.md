@@ -23,7 +23,7 @@ It's local-first: a CLI and a desktop app (Tauri), which start a background
 daemon when they need it. The app has the agent's terminal, a live preview of
 the dev servers it starts, an activity log, and a settings form for `agent.yaml`.
 
-> **Status: working MVP, not yet released.** Claude Code is tested end to end
+> **Status: early release.** Claude Code is tested end to end
 > on Linux (Docker and gVisor) and macOS (Docker). Codex, Gemini CLI and
 > opencode are in the agent catalog but not yet tested end to end. Expect
 > rough edges, and breaking changes to `agent.yaml` before 1.0.
@@ -97,34 +97,79 @@ The [JSON Schema](schema/agent.schema.json) documents every field.
 
 ## Requirements
 
-- macOS or Linux
-- A Docker Engine (Docker Desktop, OrbStack, Colima, or Docker on Linux).
-  Optional on Linux: [gVisor](https://gvisor.dev) (`runsc`) for the `gvisor`
-  isolation tier. On macOS gVisor isn't available, and sessions fall back to
-  `container` isolation with a warning.
-- To build: Rust 1.88+, and Node.js 22.6+ for the desktop app
+- Linux or macOS. The Linux packages need glibc 2.35 or newer (Ubuntu 22.04+,
+  Debian 12+, or a current Fedora). There are no macOS packages yet:
+  [build from source](#build-from-source).
+- A Docker Engine (Docker Desktop, OrbStack, Colima, or Docker on Linux) that your
+  user can access. Optional on Linux: [gVisor](https://gvisor.dev) (`runsc`) for
+  the `gvisor` isolation tier. On macOS gVisor isn't available, and sessions fall
+  back to `container` isolation with a warning.
+- For stored credentials on Linux: a Secret Service keyring, such as GNOME Keyring.
+
+## Install on Linux
+
+The `.deb` and `.rpm` packages contain everything: the desktop app, the `fortling`
+command and its background daemon. These commands pick the package for the
+machine's architecture (x86_64 or arm64).
+
+**Debian, Ubuntu:**
+
+```sh
+arch=$(uname -m | sed 's/aarch64/arm64/')
+curl -fLO "https://github.com/propellostudio/fortling/releases/latest/download/fortling-linux-$arch.deb"
+sudo apt install "./fortling-linux-$arch.deb"
+```
+
+**Fedora:**
+
+```sh
+arch=$(uname -m | sed 's/aarch64/arm64/')
+sudo dnf install "https://github.com/propellostudio/fortling/releases/latest/download/fortling-linux-$arch.rpm"
+```
+
+**Without a desktop** (the command and daemon only):
+
+```sh
+arch=$(uname -m | sed 's/aarch64/arm64/')
+curl -fL "https://github.com/propellostudio/fortling/releases/latest/download/fortling-linux-$arch.tar.gz" | tar -xz
+sudo install "fortling-linux-$arch/fortling" /usr/local/bin/
+```
+
+To update, install the newer package the same way. The
+[releases page](https://github.com/propellostudio/fortling/releases) has every
+version, release notes and `SHA256SUMS`.
 
 ## Quick start
 
-There are no release builds yet, so build from source:
+With the desktop app: open fortling, choose a repository and click Start. It offers
+to create an `agent.yaml` if there is none, and asks for the agent's sign-in.
+
+With the command line:
 
 ```sh
-git clone <this repo> fortling && cd fortling
-cargo build                          # target/debug/fortling
-
 # Sign in once (per user, not per repo). The token goes to your keychain.
 claude setup-token                   # on the host, with a Claude subscription
-target/debug/fortling auth connect claude-code
+fortling auth connect claude-code
 
 cd ~/code/your-project
-/path/to/fortling/target/debug/fortling init     # writes agent.yaml
-/path/to/fortling/target/debug/fortling up       # builds images (a few minutes the first time) and starts
-/path/to/fortling/target/debug/fortling attach   # the agent's terminal; Ctrl-] detaches
+fortling init                        # writes agent.yaml
+fortling up                          # builds images (a few minutes the first time) and starts
+fortling attach                      # the agent's terminal; Ctrl-] detaches
 ```
 
-The desktop app does the same (`cd app && npm ci && npm run tauri dev`): choose
-a repository, click Start. It uses the `fortling` binary built above to start the
-daemon.
+### Build from source
+
+Needs Rust 1.88+, and Node.js 22.6+ for the desktop app:
+
+```sh
+git clone https://github.com/propellostudio/fortling.git && cd fortling
+cargo build                          # target/debug/fortling
+cd app && npm ci && npm run tauri dev
+```
+
+The app uses the `fortling` binary built in the first step to start the daemon. On
+Linux it also needs the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
 
 ### CLI
 
@@ -158,8 +203,8 @@ fortling daemon stop | restart                      # the background daemon (sta
 
 ## Known limitations
 
-- Pre-release: build from source. No signed binaries, installers or app
-  bundles yet.
+- Packages for Linux only, and they aren't signed; `SHA256SUMS` lists their
+  checksums. On macOS, build from source.
 - On macOS, development builds aren't code-signed, so the keychain asks again
   after every rebuild.
 - Shell commands in the activity log come from a hook inside the sandbox: bash

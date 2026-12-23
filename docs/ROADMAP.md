@@ -21,9 +21,6 @@ Contributions to any of these are welcome; please open an issue first.
 
 ## Release engineering
 
-- [ ] **First release:** push a tag and see `release.yml` through
-      ([RELEASING.md](RELEASING.md)), then replace "build from source" in the
-      README with the download links.
 - [ ] **macOS release builds** (arm64, x86_64) of the CLI/daemon and the app, in
       the same workflow. Linux is done (D72).
 - [ ] **macOS signing and notarization** with a Developer ID. Without a stable
