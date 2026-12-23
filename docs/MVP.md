@@ -91,7 +91,7 @@ All milestones are built. Each check is an automated test where it can be (the D
 - Check (security): a test page served from the sandbox that tries to call Tauri IPC (`window.__TAURI__`, `invoke`) or read the main UI's storage gets nothing.
 
 **M5: Images, caches, profiles.** A small base image catalog (node, python, go), with agent CLIs layered on top (see M3). Shared named volumes for package caches (npm, pip, go mod) so a second session installs faster. `--profile` support with the merge order above.
-- Check: a second `npm install` in a fresh sandbox is measurably faster than the first; `fortling up --profile ci` applies the stricter egress list.
+- Check: a second `npm install` in a fresh sandbox installs entirely from the cache (`npm install --offline`); `fortling up --profile ci` applies the stricter egress list.
 
 **M5.5: Agent sign-in, managed by fortling.** The credential an agent needs to reach its own API belongs to the user, not the repo, so it no longer has to be written in `agent.yaml`.
 - Each built-in agent has a default credential bound to its API host. `claude-code`: a subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) or an API key (`ANTHROPIC_API_KEY`), sent only to `api.anthropic.com`. `codex`: `OPENAI_API_KEY` to `api.openai.com`. `gemini-cli`: `GEMINI_API_KEY` to `generativelanguage.googleapis.com`. `opencode`: `ANTHROPIC_API_KEY` to `api.anthropic.com`.
