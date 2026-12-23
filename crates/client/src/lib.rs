@@ -1,16 +1,20 @@
 //! Client side of the daemon API: HTTP/JSON and WebSocket over the Unix socket.
 //! Shared by the `fortling` CLI and the desktop app.
 
+mod launch;
 pub mod paths;
 pub mod spec_file;
+
+pub use launch::log_path;
 
 pub use hyper::{Method, StatusCode};
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
-use fortling_api::ErrorBody;
+use fortling_api::{ErrorBody, Version};
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
@@ -20,6 +24,8 @@ use tokio::net::UnixStream;
 
 pub struct Client {
     socket: PathBuf,
+    /// The `fortling` binary to start the daemon with when none is running.
+    start_with: Option<PathBuf>,
 }
 
 pub enum Reply<T> {
@@ -32,7 +38,14 @@ impl Client {
     pub fn new(socket: impl Into<PathBuf>) -> Self {
         Self {
             socket: socket.into(),
+            start_with: None,
         }
+    }
+
+    /// Start the daemon with this `fortling` binary when none is running (D71).
+    pub fn start_with(mut self, fortling: impl Into<PathBuf>) -> Self {
+        self.start_with = Some(fortling.into());
+        self
     }
 
     pub fn socket(&self) -> &Path {
@@ -40,12 +53,47 @@ impl Client {
     }
 
     async fn connect(&self) -> Result<UnixStream> {
-        UnixStream::connect(&self.socket).await.with_context(|| {
+        match (UnixStream::connect(&self.socket).await, &self.start_with) {
+            (Err(e), Some(exe)) if launch::not_running(&e) => {
+                return launch::launch(&self.socket, exe).await;
+            }
+            (r, _) => r,
+        }
+        .with_context(|| {
             format!(
                 "cannot reach the fortling daemon at {} (start it with `fortling daemon`)",
                 self.socket.display()
             )
         })
+    }
+
+    pub async fn version(&self) -> Result<Version> {
+        self.expect::<(), _>(Method::GET, "/v1/version", None).await
+    }
+
+    /// Stop the running daemon and wait until it is gone; `false` if none was
+    /// running. Sandboxes keep running, but agents' terminals end (D36).
+    pub async fn shutdown(&self) -> Result<bool> {
+        // Never start a daemon only to stop it.
+        let c = Client::new(&self.socket);
+        // Keep this process's other calls from starting one meanwhile.
+        let _starting = launch::STARTING.lock().await;
+        match UnixStream::connect(&c.socket).await {
+            Err(e) if launch::not_running(&e) => return Ok(false),
+            _ => {}
+        }
+        let old = c.version().await?.pid;
+        c.expect::<(), ()>(Method::POST, "/v1/shutdown", None)
+            .await?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // Gone, or already replaced by one another client started.
+        while c.version().await.is_ok_and(|v| v.pid == old) {
+            if Instant::now() > deadline {
+                bail!("the fortling daemon (pid {old}) did not stop");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(true)
     }
 
     pub async fn call<B: Serialize, T: DeserializeOwned>(

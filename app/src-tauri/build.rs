@@ -6,6 +6,8 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "ui_log",
+            "daemon_status",
+            "daemon_restart",
             "agents_list",
             "agent_update",
             "auth_list",

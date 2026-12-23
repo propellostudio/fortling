@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -434,10 +434,20 @@ pub trait SandboxDriver: Send + Sync {
     }
 }
 
+/// Makes a driver, or says why its runtime cannot be reached now.
+pub type Connect = dyn Fn() -> Result<Arc<dyn SandboxDriver>> + Send + Sync;
+
+#[derive(Clone)]
+struct Entry {
+    connect: Arc<Connect>,
+    /// Set by the first `connect` that succeeds.
+    driver: Arc<OnceLock<Arc<dyn SandboxDriver>>>,
+}
+
 /// Drivers by name.
 #[derive(Default, Clone)]
 pub struct Registry {
-    drivers: HashMap<String, Arc<dyn SandboxDriver>>,
+    drivers: HashMap<String, Entry>,
 }
 
 impl Registry {
@@ -446,21 +456,44 @@ impl Registry {
     }
 
     pub fn register(&mut self, driver: Arc<dyn SandboxDriver>) {
-        self.drivers.insert(driver.name().to_string(), driver);
+        let d = driver.clone();
+        self.register_lazy(driver.name(), move || Ok(d.clone()));
     }
 
+    /// Register a driver whose runtime may not be running yet: `connect` is
+    /// tried at each use until it succeeds.
+    pub fn register_lazy(
+        &mut self,
+        name: &str,
+        connect: impl Fn() -> Result<Arc<dyn SandboxDriver>> + Send + Sync + 'static,
+    ) {
+        self.drivers.insert(
+            name.to_string(),
+            Entry {
+                connect: Arc::new(connect),
+                driver: Arc::default(),
+            },
+        );
+    }
+
+    /// The driver, or why it is unavailable; `None` if there is no such driver.
+    pub fn connect(&self, name: &str) -> Option<Result<Arc<dyn SandboxDriver>>> {
+        let e = self.drivers.get(name)?;
+        if let Some(d) = e.driver.get() {
+            return Some(Ok(d.clone()));
+        }
+        Some((e.connect)().map(|d| e.driver.get_or_init(|| d).clone()))
+    }
+
+    /// The driver, if it exists and its runtime can be reached.
     pub fn get(&self, name: &str) -> Option<Arc<dyn SandboxDriver>> {
-        self.drivers.get(name).cloned()
+        self.connect(name)?.ok()
     }
 
     pub fn names(&self) -> Vec<String> {
         let mut v: Vec<_> = self.drivers.keys().cloned().collect();
         v.sort();
         v
-    }
-
-    pub fn all(&self) -> impl Iterator<Item = &Arc<dyn SandboxDriver>> {
-        self.drivers.values()
     }
 }
 

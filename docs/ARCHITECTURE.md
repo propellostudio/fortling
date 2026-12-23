@@ -49,6 +49,7 @@ crates/
                              127.0.0.1:7770, host rewrite, WebSocket pass-through (D43)
     src/lifecycle.rs         up/status/stop/down/exec/attach/logs commands
     src/fetch.rs             HTTPS GET for `fortling catalog update <url>`
+    (clients start the daemon through crates/client/src/launch.rs; D71)
     src/helpers.rs           the helper image, made on first Start: from compiled-in
                              static binaries (releases) or from source (D66)
     build.rs                 compiles in the helper binaries named by

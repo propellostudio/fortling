@@ -168,6 +168,7 @@ pub struct Daemon {
     secret_values: StdMutex<HashMap<String, HashMap<String, String>>>,
     /// One helper image build at a time (two Starts at once build it once).
     helper_build: Mutex<()>,
+    shutdown: tokio::sync::Notify,
 }
 
 /// Digest of a resolved spec, used to bind an approval to exactly what was shown.
@@ -245,7 +246,18 @@ impl Daemon {
             secret_values: StdMutex::default(),
             previews: preview::Previews::default(),
             helper_build: Mutex::new(()),
+            shutdown: tokio::sync::Notify::new(),
         }))
+    }
+
+    /// Ask the process running this daemon to exit (`POST /v1/shutdown`).
+    /// Sandboxes keep running; agent terminals end (D36).
+    pub fn request_shutdown(&self) {
+        self.shutdown.notify_one();
+    }
+
+    pub async fn shutdown_requested(&self) {
+        self.shutdown.notified().await;
     }
 
     pub fn registry(&self) -> &Registry {
@@ -328,12 +340,15 @@ impl Daemon {
     }
 
     fn driver(&self, name: &str) -> Result<Arc<dyn SandboxDriver>> {
-        self.registry.get(name).ok_or_else(|| {
-            anyhow!(
-                "unknown runtime.driver '{name}' (available: {})",
-                self.registry.names().join(", ")
-            )
-        })
+        self.registry
+            .connect(name)
+            .ok_or_else(|| {
+                anyhow!(
+                    "unknown runtime.driver '{name}' (available: {})",
+                    self.registry.names().join(", ")
+                )
+            })?
+            .map_err(Into::into)
     }
 
     /// Make fortling's helper image (egress proxy, preview relay) if `spec`
@@ -928,15 +943,18 @@ impl Daemon {
 
     /// The driver for fortling's own tool runs and builds outside a session.
     fn tool_driver(&self) -> Result<Arc<dyn SandboxDriver>> {
+        let docker = match self.registry.connect("docker") {
+            Some(Ok(d)) => return Ok(d),
+            other => other,
+        };
         self.registry
-            .get("docker")
-            .or_else(|| {
-                self.registry
-                    .names()
-                    .first()
-                    .and_then(|n| self.registry.get(n))
+            .names()
+            .iter()
+            .find_map(|n| self.registry.get(n))
+            .ok_or_else(|| match docker {
+                Some(Err(e)) => e.into(),
+                _ => anyhow!("no sandbox driver available"),
             })
-            .ok_or_else(|| anyhow!("no sandbox driver available"))
     }
 
     /// Known agent CLIs, their installed versions and (optionally) the latest.

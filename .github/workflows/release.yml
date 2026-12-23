@@ -1,0 +1,182 @@
+# Pushing a tag v<version> builds a release and leaves it as a draft; publishing
+# the draft makes it public (docs/RELEASING.md, D72). Nothing else releases.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Tag is releasable
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: tag
+        run: |
+          scripts/check-release.sh "$GITHUB_REF_NAME"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The tag is often pushed right after the commit: wait for its CI.
+          for _ in $(seq 90); do
+            run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --event push --commit "$GITHUB_SHA" \
+              --limit 1 --json status,conclusion,url --jq '.[0] | "\(.status) \(.conclusion) \(.url)"')
+            echo "CI: ${run:-no run yet}"
+            case "$run" in
+              "completed success "*) exit 0 ;;
+              "completed "*) echo "::error::CI did not pass on $GITHUB_SHA"; exit 1 ;;
+            esac
+            sleep 30
+          done
+          echo "::error::no finished CI run for $GITHUB_SHA (CI runs on the last commit of each push)"
+          exit 1
+
+  helpers:
+    name: Helper binaries (${{ matrix.arch }})
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/build-helpers.sh helpers ${{ matrix.arch }}
+      # tar keeps the executable bits, which artifacts drop.
+      - run: tar -C helpers -cf helpers-${{ matrix.arch }}.tar .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helpers-${{ matrix.arch }}
+          path: helpers-${{ matrix.arch }}.tar
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    needs: [check, helpers]
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # An older glibc than the runner's, so the binaries run on more systems.
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Build tools and webview libraries
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl file git pkg-config xz-utils \
+            libwebkit2gtk-4.1-dev librsvg2-dev
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: helpers-*
+          merge-multiple: true
+      - name: Build the CLI and daemon
+        run: |
+          set -euo pipefail
+          mkdir helpers
+          for t in helpers-*.tar; do tar -C helpers -xf "$t"; done
+          FORTLING_HELPER_BINARIES="$PWD/helpers" cargo build --release --locked -p fortling
+          mkdir -p app/src-tauri/binaries
+          cp target/release/fortling "app/src-tauri/binaries/fortling-$(rustc -vV | sed -n 's/^host: //p')"
+      - name: Build the packages (app, CLI and daemon in one)
+        working-directory: app
+        run: |
+          npm ci
+          npm run tauri build -- --config src-tauri/tauri.release.conf.json -- --locked
+      - name: Collect
+        run: |
+          set -euo pipefail
+          # No version in the names, so releases/latest/download/<name> is a stable link.
+          name=fortling-linux-${{ matrix.arch }}
+          mkdir dist "$name"
+          cp target/release/fortling LICENSE README.md "$name/"
+          tar --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
+          cp target/release/bundle/deb/*.deb "dist/$name.deb"
+          cp target/release/bundle/rpm/*.rpm "dist/$name.rpm"
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  verify:
+    name: Install ${{ matrix.package }} (${{ matrix.arch }})
+    needs: [check, linux]
+    strategy:
+      matrix:
+        arch: [x86_64, arm64]
+        package: [deb, rpm, tar.gz]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      FILE: fortling-linux-${{ matrix.arch }}.${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist
+      - if: matrix.package == 'deb'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "./dist/$FILE"
+          scripts/check-package.sh "$VERSION" --app
+      - if: matrix.package == 'rpm'
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src registry.fedoraproject.org/fedora:latest \
+            bash -c 'dnf install -y "./dist/$1" && scripts/check-package.sh "$2" --app' _ "$FILE" "$VERSION"
+      - if: matrix.package == 'tar.gz'
+        run: |
+          tar -xzf "dist/$FILE"
+          PATH="$PWD/fortling-linux-${{ matrix.arch }}:$PATH" scripts/check-package.sh "$VERSION"
+
+  draft:
+    name: Draft release
+    needs: [check, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum fortling-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "fortling ${GITHUB_REF_NAME#v}" --generate-notes ./*

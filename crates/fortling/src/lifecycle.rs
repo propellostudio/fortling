@@ -15,8 +15,43 @@ use hyper::{Method, StatusCode};
 use tokio::io::AsyncReadExt;
 use tokio_tungstenite::tungstenite::Message;
 
+/// The daemon's client; it starts the daemon if none is running (D71).
 fn client() -> Result<Client> {
-    Ok(Client::new(fortling::paths::socket()?))
+    Ok(Client::new(fortling::paths::socket()?).start_with(std::env::current_exe()?))
+}
+
+/// After an update the old daemon keeps running, because restarting it ends
+/// the agents' terminals: say so, and leave the moment to the person.
+async fn warn_if_outdated(c: &Client) {
+    if let Ok(v) = c.version().await
+        && v.version != env!("CARGO_PKG_VERSION")
+    {
+        eprintln!(
+            "warning: the running daemon is fortling {}, this is {}; `fortling daemon restart` switches (it ends running agents' terminals)",
+            v.version,
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+}
+
+pub async fn daemon_stop() -> Result<()> {
+    println!(
+        "{}",
+        if client()?.shutdown().await? {
+            "daemon stopped (sandboxes keep running)"
+        } else {
+            "no daemon is running"
+        }
+    );
+    Ok(())
+}
+
+pub async fn daemon_restart() -> Result<()> {
+    let c = client()?;
+    c.shutdown().await?;
+    let v = c.version().await?;
+    println!("daemon running: fortling {} (pid {})", v.version, v.pid);
+    Ok(())
 }
 
 pub async fn daemon() -> Result<()> {
@@ -29,6 +64,9 @@ pub async fn daemon() -> Result<()> {
         .init();
     let socket = fortling::paths::socket()?;
     let state_dir = fortling::paths::state_dir()?;
+    // Before reading any state: a daemon being replaced may still write it.
+    // Clients that connect now wait until it serves.
+    let listener = fortling::server::bind(&socket).await?;
     let tick_ms = std::env::var("FORTLING_TICK_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -42,7 +80,10 @@ pub async fn daemon() -> Result<()> {
     {
         Some(image) => (image, None),
         None => match fortling::helpers::HelperImage::for_this_build() {
-            Some(h) => (h.tag.clone(), Some(h)),
+            Some(h) => {
+                tracing::info!("helper binaries: {}", h.origin());
+                (h.tag.clone(), Some(h))
+            }
             None => {
                 tracing::warn!(
                     "this fortling carries no helper binaries and its source tree is gone: Start needs {} to exist (scripts/build-images.sh)",
@@ -81,15 +122,22 @@ pub async fn daemon() -> Result<()> {
         },
         registry,
     )?;
-    let listener = fortling::server::bind(&socket).await?;
     start_previews(&d).await;
     d.spawn_background()?;
     tracing::info!(socket = %socket.display(), state = %state_dir.display(), drivers = ?d.registry().names(), "fortling daemon listening");
-    let serve = fortling::server::serve(d, listener);
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let serve = fortling::server::serve(d.clone(), listener);
     tokio::select! {
         r = serve => r?,
-        _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+        _ = async {
+            d.shutdown_requested().await;
+            // Let the reply to the request out first.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        } => {}
     }
+    tracing::info!("shutting down");
     let _ = std::fs::remove_file(&socket);
     Ok(())
 }
@@ -163,6 +211,7 @@ pub async fn previews(spec_path: &Path, json: bool) -> Result<()> {
 
 pub async fn up(spec_path: &Path, profile: Option<String>, yes: bool) -> Result<()> {
     let c = client()?;
+    warn_if_outdated(&c).await;
     let mut req = UpRequest {
         spec_path: spec_path.to_path_buf(),
         profile,
@@ -231,6 +280,7 @@ fn confirm(question: &str) -> Result<bool> {
 
 pub async fn status(spec_path: Option<&Path>, json: bool) -> Result<()> {
     let c = client()?;
+    warn_if_outdated(&c).await;
     let sessions: Vec<SessionStatus> = match spec_path {
         Some(p) => {
             let id = fortling_api::session_id(p);

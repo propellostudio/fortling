@@ -3,6 +3,7 @@
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -34,6 +35,7 @@ fn err(status: StatusCode, e: impl std::fmt::Display) -> Response {
 pub fn router(daemon: Arc<Daemon>) -> Router {
     Router::new()
         .route("/v1/version", get(version))
+        .route("/v1/shutdown", post(shutdown))
         .route("/v1/up", post(up))
         .route("/v1/sessions", get(list))
         .route("/v1/sessions/{id}", get(status))
@@ -57,7 +59,13 @@ async fn version(State(d): State<AppState>) -> Json<Version> {
         api: fortling_api::API_VERSION.into(),
         drivers: d.registry().names(),
         preview_port: d.previews().port(),
+        pid: std::process::id(),
     })
+}
+
+async fn shutdown(State(d): State<AppState>) -> Json<()> {
+    d.request_shutdown();
+    Json(())
 }
 
 async fn up(State(d): State<AppState>, Json(req): Json<UpRequest>) -> Response {
@@ -373,11 +381,56 @@ async fn run_agent(d: Arc<Daemon>, id: String, socket: WebSocket) -> Result<()> 
     result
 }
 
+/// The bound API socket. Holds the lock that keeps a second daemon off it.
+pub struct Bound {
+    listener: UnixListener,
+    _lock: std::fs::File,
+}
+
+/// How long a new daemon waits for one that is shutting down.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Lock `<socket>.lock` for this process's lifetime. Clients start the daemon
+/// on demand, so two may start at once; without the lock the second could
+/// mistake the first's new socket for a stale one and replace it.
+async fn lock(socket: &Path) -> Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut path = socket.as_os_str().to_owned();
+    path.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .with_context(|| format!("opening {}", Path::new(&path).display()))?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        // SAFETY: the descriptor is open for the whole call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(file);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::WouldBlock {
+            return Err(e).with_context(|| format!("locking {}", Path::new(&path).display()));
+        }
+        // Wait only for one that is exiting, not one that serves.
+        if Instant::now() >= deadline || tokio::net::UnixStream::connect(socket).await.is_ok() {
+            bail!(
+                "a fortling daemon is already running for {}",
+                socket.display()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Bind the API socket safely:
 /// - the parent directory must be ours and not writable by others;
 /// - a live daemon on the socket is an error; a stale socket file is replaced;
 /// - the socket is mode 0600.
-pub async fn bind(socket: &Path) -> Result<UnixListener> {
+pub async fn bind(socket: &Path) -> Result<Bound> {
     let dir = socket.parent().context("socket path has no parent")?;
     if !dir.exists() {
         std::fs::create_dir_all(dir)?;
@@ -398,6 +451,7 @@ pub async fn bind(socket: &Path) -> Result<UnixListener> {
             dir.display()
         );
     }
+    let lock = lock(socket).await?;
     if socket.exists() {
         if tokio::net::UnixStream::connect(socket).await.is_ok() {
             bail!(
@@ -410,10 +464,14 @@ pub async fn bind(socket: &Path) -> Result<UnixListener> {
     let listener =
         UnixListener::bind(socket).with_context(|| format!("binding {}", socket.display()))?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
+    Ok(Bound {
+        listener,
+        _lock: lock,
+    })
 }
 
-pub async fn serve(daemon: Arc<Daemon>, listener: UnixListener) -> Result<()> {
+pub async fn serve(daemon: Arc<Daemon>, bound: Bound) -> Result<()> {
+    let Bound { listener, _lock } = bound;
     axum::serve(listener, router(daemon)).await?;
     Ok(())
 }

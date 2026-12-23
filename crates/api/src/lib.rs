@@ -3,6 +3,7 @@
 //! | Method | Path                          | Body / protocol            |
 //! |--------|-------------------------------|----------------------------|
 //! | GET    | /v1/version                   | → [`Version`]              |
+//! | POST   | /v1/shutdown                  | → `null`; the daemon exits |
 //! | POST   | /v1/up                        | [`UpRequest`] → [`UpResponse`], or 409 [`NeedsApproval`] |
 //! | GET    | /v1/sessions                  | → `Vec<`[`SessionStatus`]`>` |
 //! | GET    | /v1/sessions/{id}             | → [`SessionStatus`]        |
@@ -41,6 +42,9 @@ pub struct Version {
     /// Port of the preview server on 127.0.0.1, if it is running.
     #[serde(default)]
     pub preview_port: Option<u16>,
+    /// The daemon's process, to tell a restarted daemon from the old one.
+    #[serde(default)]
+    pub pid: u32,
 }
 
 /// An agent CLI fortling can install (`GET /v1/agents`).

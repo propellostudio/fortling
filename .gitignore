@@ -5,3 +5,4 @@ node_modules/
 /target-mac/
 /app/target-mac/
 /.dev/
+/app/src-tauri/binaries/

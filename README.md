@@ -19,9 +19,9 @@ on your machine, with security defaults you'd otherwise have to build yourself:
   allows a new host, mounts a path or adds a secret waits for your approval,
   whoever made it. Narrowing edits apply right away.
 
-It's local-first: a daemon (`fortling daemon`), a CLI, and a desktop app (Tauri)
-with the agent's terminal, a live preview of the dev servers it starts, an
-activity log, and a settings form for `agent.yaml`.
+It's local-first: a CLI and a desktop app (Tauri), which start a background
+daemon when they need it. The app has the agent's terminal, a live preview of
+the dev servers it starts, an activity log, and a settings form for `agent.yaml`.
 
 > **Status: working MVP, not yet released.** Claude Code is tested end to end
 > on Linux (Docker and gVisor) and macOS (Docker). Codex, Gemini CLI and
@@ -111,7 +111,6 @@ There are no release builds yet, so build from source:
 ```sh
 git clone <this repo> fortling && cd fortling
 cargo build                          # target/debug/fortling
-target/debug/fortling daemon &       # keep it running
 
 # Sign in once (per user, not per repo). The token goes to your keychain.
 claude setup-token                   # on the host, with a Claude subscription
@@ -124,7 +123,8 @@ cd ~/code/your-project
 ```
 
 The desktop app does the same (`cd app && npm ci && npm run tauri dev`): choose
-a repository, click Start.
+a repository, click Start. It uses the `fortling` binary built above to start the
+daemon.
 
 ### CLI
 
@@ -142,6 +142,7 @@ fortling auth [connect <agent>]                     # agent sign-in
 fortling secrets set|check                          # project secrets in the keychain
 fortling agents [update <agent>]                    # agent CLI versions
 fortling catalog                                    # the agents fortling knows
+fortling daemon stop | restart                      # the background daemon (starts by itself)
 ```
 
 ## Desktop app

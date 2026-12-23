@@ -20,9 +20,12 @@ use fortling_driver::Registry;
 /// `FORTLING_ENABLE_FAKE_DRIVER=1`, for end-to-end tests without a runtime.
 pub fn default_registry() -> anyhow::Result<Registry> {
     let mut r = Registry::new();
-    match fortling_driver_docker::DockerDriver::connect() {
-        Ok(d) => r.register(Arc::new(d)),
-        Err(e) => tracing::warn!("docker driver unavailable: {e}"),
+    // Docker may be started after the daemon: connect when first used.
+    r.register_lazy("docker", || {
+        Ok(Arc::new(fortling_driver_docker::DockerDriver::connect()?))
+    });
+    if let Some(Err(e)) = r.connect("docker") {
+        tracing::warn!("{e}");
     }
     if std::env::var("FORTLING_ENABLE_FAKE_DRIVER").as_deref() == Ok("1") {
         tracing::warn!("fake driver enabled (tests only): sandboxes are simulated");

@@ -202,6 +202,11 @@ export interface Projects {
 /** App menu items the UI acts on. */
 export type MenuAction = "open-project" | "close-project";
 
+export interface DaemonStatus {
+  daemon: string;
+  app: string;
+}
+
 export interface Backend {
   repoCheck(repo: string): Promise<RepoCheck>;
   /** The agent.yaml `fortling init` would write; choices left out are detected. Nothing is written. */
@@ -243,6 +248,10 @@ export interface Backend {
   terminalRestart(handle: number): Promise<void>;
   /** Stop showing the terminal; the agent keeps running. */
   terminalDetach(handle: number): Promise<void>;
+  /** The running daemon's version and the app's; asking starts the daemon if needed. */
+  daemonStatus(): Promise<DaemonStatus>;
+  /** Replace the running daemon with the installed one. Ends running agents' terminals. */
+  daemonRestart(): Promise<DaemonStatus>;
   /** Agent CLIs; `latest` asks npm. */
   agentsList(latest: boolean): Promise<AgentInfo[]>;
   /** Install the latest version of an agent CLI; returns the version. */
@@ -262,6 +271,8 @@ export interface Backend {
 }
 
 const tauriBackend: Backend = {
+  daemonStatus: () => invoke<DaemonStatus>("daemon_status"),
+  daemonRestart: () => invoke<DaemonStatus>("daemon_restart"),
   repoCheck: (repo) => invoke<RepoCheck>("repo_check", { repo }),
   initPreview: (repo, choices) => invoke<InitPreview>("init_preview", { repo, choices }),
   initSave: (repo, choices, text) => invoke("init_save", { repo, choices, text }),
@@ -315,6 +326,8 @@ const tauriBackend: Backend = {
 
 const noBackend = () => Promise.reject(new Error("No backend: run inside the desktop app."));
 const unavailable: Backend = {
+  daemonStatus: noBackend,
+  daemonRestart: noBackend,
   repoCheck: noBackend,
   initPreview: noBackend,
   initSave: noBackend,

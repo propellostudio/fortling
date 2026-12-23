@@ -743,10 +743,38 @@ fn settings_save(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// The daemon's client. It starts the daemon if none is running, with the
+/// `fortling` binary shipped next to the app's own (D71).
 fn client() -> Result<Client, String> {
-    fortling_client::paths::socket()
-        .map(Client::new)
-        .map_err(|e| format!("{e:#}"))
+    let socket = fortling_client::paths::socket().map_err(|e| format!("{e:#}"))?;
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(Client::new(socket).start_with(app.with_file_name("fortling")))
+}
+
+#[derive(Serialize)]
+struct DaemonStatus {
+    daemon: String,
+    app: &'static str,
+}
+
+/// The running daemon's version and the app's. They differ after an update,
+/// until the daemon restarts.
+#[tauri::command]
+async fn daemon_status() -> Result<DaemonStatus, String> {
+    let v = client()?.version().await.map_err(|e| format!("{e:#}"))?;
+    Ok(DaemonStatus {
+        daemon: v.version,
+        app: env!("CARGO_PKG_VERSION"),
+    })
+}
+
+/// Replace the running daemon with the installed one. Only at the person's
+/// request: it ends running agents' terminals (D36).
+#[tauri::command]
+async fn daemon_restart(port: tauri::State<'_, PreviewPort>) -> Result<DaemonStatus, String> {
+    client()?.shutdown().await.map_err(|e| format!("{e:#}"))?;
+    *port.0.lock().await = None;
+    daemon_status().await
 }
 
 #[derive(Serialize)]
@@ -983,6 +1011,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             ui_log,
+            daemon_status,
+            daemon_restart,
             agents_list,
             agent_update,
             auth_list,

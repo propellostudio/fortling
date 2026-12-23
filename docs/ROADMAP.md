@@ -13,23 +13,25 @@ Contributions to any of these are welcome; please open an issue first.
       job (it installs gVisor on the runner).
 - [ ] **Security reporting.** Turn on GitHub's private vulnerability reporting
       (the README points to it), or add a `SECURITY.md` with a contact address.
+- [ ] **Release tags:** add a GitHub tag ruleset for `v*` that lets only
+      maintainers create, move or delete them, since such a tag starts a release
+      build ([RELEASING.md](RELEASING.md)).
 - [ ] **Desktop app on macOS:** test every view by hand, Settings included; CI
       only builds the app and runs its unit tests.
 
 ## Release engineering
 
-- [ ] **Release builds** from CI on tags: the CLI/daemon for macOS (arm64,
-      x86_64) and Linux (x86_64, arm64), and the desktop app bundles.
+- [ ] **First release:** push a tag and see `release.yml` through
+      ([RELEASING.md](RELEASING.md)), then replace "build from source" in the
+      README with the download links.
+- [ ] **macOS release builds** (arm64, x86_64) of the CLI/daemon and the app, in
+      the same workflow. Linux is done (D72).
 - [ ] **macOS signing and notarization** with a Developer ID. Without a stable
       signature, the keychain asks for access again after every update
       (twice per Start when "Allow" is clicked rather than "Always Allow").
 - [ ] **Development signing on macOS:** a script that signs each local build
       with a self-signed code-signing certificate the developer creates, so
       "Always Allow" survives rebuilds.
-- [ ] **Release builds carry the helper binaries:** run `scripts/build-helpers.sh`
-      in the release workflow and build `fortling` with
-      `FORTLING_HELPER_BINARIES` set, so first Start assembles the helper image
-      in a second instead of compiling it (D66).
 - [ ] **Pin base images by digest** (`node:24-bookworm-slim`,
       `python:3.13-slim-bookworm`, `golang:1.25-bookworm`); they're pinned by tag.
 - [ ] **Agent catalog signing.** The maintainers create the signing key pair

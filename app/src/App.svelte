@@ -7,6 +7,7 @@
     backend,
     type AgentAuthStatus,
     type Change,
+    type DaemonStatus,
     type InitPreview,
     type Projects,
     type RecentProject,
@@ -57,6 +58,10 @@
   let projects = $state<Projects>({ reopen: false, recent: [] });
   let switcher = $state(false);
 
+  /** Set while the running daemon is another version than the app (after an update). */
+  let outdated = $state<DaemonStatus | null>(null);
+  let restarted = $state(false);
+
   let running = $derived(session?.phase === "running");
   let sheetOpen = $derived(!!init || (connecting && !!auth) || !!approval);
   let name = $derived(nameOf(dir || repo));
@@ -88,8 +93,33 @@
       .then((u) => offs.push(u))
       .catch(() => {});
     restore();
+    checkDaemon();
     return () => offs.forEach((u) => u());
   });
+
+  // Starts the daemon if it isn't running, and notices one from before an update.
+  async function checkDaemon() {
+    try {
+      const s = await backend.daemonStatus();
+      outdated = s.daemon === s.app ? null : s;
+    } catch (err) {
+      error = String(err);
+    }
+  }
+
+  async function restartDaemon() {
+    loading = true;
+    error = null;
+    try {
+      const s = await backend.daemonRestart();
+      outdated = s.daemon === s.app ? null : s;
+      restarted = true;
+    } catch (err) {
+      error = String(err);
+    } finally {
+      loading = false;
+    }
+  }
 
   // At launch, reopen the last project that opened with an agent.yaml, unless
   // it was closed. Only opened: nothing runs until Start (D59).
@@ -479,8 +509,17 @@
     {/if}
   </header>
 
-  {#if error || notes.length}
+  {#if error || notes.length || outdated}
     <div class="banner" role="status">
+      {#if outdated && restarted}
+        <p class="note">Quit and reopen fortling to finish updating to {outdated.daemon}.</p>
+      {:else if outdated}
+        <p class="note">
+          fortling was updated to {outdated.app}, but {outdated.daemon} is still running in the background. Restarting it
+          interrupts running agents; their sandboxes and files stay.
+          <button class="linkbtn" onclick={restartDaemon} disabled={loading}>Restart now</button>
+        </p>
+      {/if}
       {#if error}<p class="error">{error}</p>{/if}
       {#each notes as n}<p class="note">{n}</p>{/each}
     </div>

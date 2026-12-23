@@ -1142,3 +1142,46 @@ The dialog does not offer to add agent.yaml to `.gitignore`. The file is meant
 to be committed: it is the project's sandbox definition, it holds secret
 references rather than values, and what it grants needs approval on each
 machine.
+
+## D71. Clients start the daemon; nobody runs `fortling daemon` by hand
+
+Users had to keep `fortling daemon &` running themselves. Now the CLI and the app
+start it when nothing listens on the socket (`crates/client/src/launch.rs`): the CLI
+runs its own binary, the app the `fortling` next to its own.
+
+- **It outlives its client**, in its own process group, so agents keep running when
+  the app or the terminal closes. Its output goes to `daemon.log` in the state
+  directory; if it fails to start, the client shows the end of that log.
+- **One daemon:** it holds a lock file next to the socket for its lifetime, taken
+  before it reads any state. Clients starting at once end up sharing one daemon.
+- **Environment:** the daemon has the environment of whichever client started it,
+  which matters for `env://` secrets and `DOCKER_HOST`. To choose it, run
+  `fortling daemon restart` from a shell that has them.
+- **Updates:** the running daemon stays on the old version. Restarting it ends the
+  agents' terminals (D36), so nothing does that alone: the app shows a notice with
+  "Restart now", and `fortling up` and `status` warn. `fortling daemon stop` and
+  `restart` use `POST /v1/shutdown`. An open app starts a stopped daemon again.
+- **Docker may start later:** the Docker driver connects when first used instead of
+  only at startup, and says to install or start Docker when it can't.
+
+Rejected: a systemd user unit or launchd agent (per-platform setup, and it would run
+for people who aren't using fortling); running the daemon inside the app (agents
+would end with the window).
+
+## D72. Releases: version tags, one package, drafts
+
+Pushing `v<version>` runs `release.yml` ([RELEASING.md](RELEASING.md)); a person
+publishes the draft it makes. Rejected: a production branch, which adds merges to keep
+in step and still needs tags to name versions.
+
+- **One package:** the `.deb` and `.rpm` hold the app, the CLI and the daemon, with
+  the helper binaries compiled in (D66). `scripts/check-package.sh` checks each on a
+  clean system before the draft exists. Docker stays separate; the `.deb` recommends
+  it, so `apt` installs it unless one is there.
+- **No AppImage:** it runs from a temporary mount that goes away with the app, and the
+  daemon must outlive the app.
+- **Built on Ubuntu 22.04** (in a container, since GitHub is retiring that runner), so
+  the binaries need glibc 2.35 or newer. Tauri's webview needs WebKitGTK 4.1, which
+  sets about the same floor.
+- **Only GitHub's own actions, and no build cache**, in the release workflow: its
+  output is what users run.

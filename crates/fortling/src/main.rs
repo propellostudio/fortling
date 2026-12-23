@@ -70,8 +70,12 @@ enum Command {
     },
     /// Print the JSON Schema for agent.yaml.
     Schema,
-    /// Run the daemon in the foreground.
-    Daemon,
+    /// Run the daemon in the foreground. Not needed normally: other commands
+    /// and the app start it in the background.
+    Daemon {
+        #[command(subcommand)]
+        command: Option<DaemonCommand>,
+    },
     /// Create or update the sandbox for agent.yaml (asks before widening access).
     Up {
         #[command(flatten)]
@@ -190,6 +194,14 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum DaemonCommand {
+    /// Stop the running daemon. Sandboxes keep running; agents' terminals end.
+    Stop,
+    /// Stop the running daemon and start this version's.
+    Restart,
+}
+
+#[derive(Subcommand)]
 enum AuthCommand {
     /// Store a credential (read without echo) and use it for this agent.
     Connect {
@@ -286,9 +298,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             .build()
     };
     match cli.command {
-        Command::Daemon => rt()?
-            .block_on(lifecycle::daemon())
-            .map(|_| ExitCode::SUCCESS),
+        Command::Daemon { command } => {
+            let rt = rt()?;
+            match command {
+                None => rt.block_on(lifecycle::daemon()),
+                Some(DaemonCommand::Stop) => rt.block_on(lifecycle::daemon_stop()),
+                Some(DaemonCommand::Restart) => rt.block_on(lifecycle::daemon_restart()),
+            }
+            .map(|_| ExitCode::SUCCESS)
+        }
         Command::Up { target, yes } => {
             let path = spec_path(target.file.as_deref())?;
             rt()?
@@ -424,7 +442,7 @@ fn secrets(command: SecretsCommand) -> Result<ExitCode> {
             let r: SecretRef = reference.parse()?;
             if matches!(r, SecretRef::Env(_)) {
                 bail!(
-                    "{r} is read from the daemon's environment; export it before `fortling daemon`"
+                    "{r} is read from the daemon's environment; export it, then run `fortling daemon restart`"
                 );
             }
             let value = read_secret_value(&format!("Value for {r}: "))?;

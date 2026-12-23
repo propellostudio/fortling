@@ -63,6 +63,15 @@ impl HelperImage {
             .then(|| Self::from_checkout(checkout))
     }
 
+    /// `embedded` in releases, `built from <checkout>` in development builds.
+    /// scripts/check-package.sh looks for it in the daemon's log.
+    pub fn origin(&self) -> String {
+        match &self.source {
+            Source::Binaries(_) => "embedded".into(),
+            Source::Checkout(dir) => format!("built from {}", dir.display()),
+        }
+    }
+
     pub fn from_binaries(set: &'static [Arch]) -> HelperImage {
         let mut h = Sha256::new();
         for a in set {

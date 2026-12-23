@@ -9,6 +9,8 @@
     "core:default",
     "dialog:allow-open",
     "allow-ui-log",
+    "allow-daemon-status",
+    "allow-daemon-restart",
     "allow-agents-list",
     "allow-agent-update",
     "allow-auth-list",

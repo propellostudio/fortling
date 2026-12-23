@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "rpm"],
+    "externalBin": ["binaries/fortling"],
+    "homepage": "https://github.com/propellostudio/fortling",
+    "license": "Apache-2.0",
+    "category": "DeveloperTool",
+    "shortDescription": "Run AI coding agents in sandboxes",
+    "longDescription": "fortling runs AI coding agents in sandboxes declared by an agent.yaml in your repository. This package has the desktop app, the fortling command and its background service. Sandboxes run on Docker.",
+    "linux": {
+      "deb": {
+        "recommends": ["docker.io | docker-ce | docker-desktop"]
+      }
+    }
+  }
+}

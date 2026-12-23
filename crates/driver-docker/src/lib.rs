@@ -82,8 +82,7 @@ impl DockerDriver {
     /// Connect using `DOCKER_HOST` (or the platform default socket). Does not
     /// contact the engine; call [`DockerDriver::ping`] to check reachability.
     pub fn connect() -> Result<Self> {
-        let docker =
-            Docker::connect_with_defaults().map_err(|e| DriverError::Unavailable(e.to_string()))?;
+        let docker = Docker::connect_with_defaults().map_err(unreachable)?;
         Ok(Self {
             docker,
             relay_cache: Default::default(),
@@ -91,11 +90,7 @@ impl DockerDriver {
     }
 
     pub async fn ping(&self) -> Result<()> {
-        self.docker
-            .ping()
-            .await
-            .map(|_| ())
-            .map_err(|e| DriverError::Unavailable(e.to_string()))
+        self.docker.ping().await.map(|_| ()).map_err(unreachable)
     }
 
     async fn has_gvisor(&self) -> Result<bool> {
@@ -136,6 +131,13 @@ impl DockerDriver {
     }
 }
 
+/// No engine answered: the usual cause is that Docker isn't installed or running.
+fn unreachable(e: bollard::errors::Error) -> DriverError {
+    DriverError::Unavailable(format!(
+        "cannot reach Docker ({e}). Install Docker or start it, then try again"
+    ))
+}
+
 fn map_err(e: bollard::errors::Error) -> DriverError {
     use bollard::errors::Error as E;
     match e {
@@ -148,7 +150,7 @@ fn map_err(e: bollard::errors::Error) -> DriverError {
             message,
         } => DriverError::Runtime(format!("docker {status_code}: {message}")),
         E::HyperResponseError { .. } | E::IOError { .. } | E::SocketNotFoundError(_) => {
-            DriverError::Unavailable(e.to_string())
+            unreachable(e)
         }
         other => DriverError::Runtime(other.to_string()),
     }
