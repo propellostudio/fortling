@@ -1,7 +1,11 @@
 //! M5 acceptance against Docker (runc and gVisor), through the real CLI and
-//! daemon: a second `npm install` in a fresh sandbox of the same repo is faster
-//! than the first (per-repo cache volume), the agent's home survives the
-//! sandbox, and `fortling down --purge` removes both volumes.
+//! daemon: a second `npm install` in a fresh sandbox of the same repo needs no
+//! downloads (per-repo cache volume), the agent's home survives the sandbox,
+//! and `fortling down --purge` removes both volumes.
+//!
+//! The second install runs with `--offline` rather than against a stopwatch:
+//! how much time the cache saves depends on the network, and on a fast one
+//! (CI) it is lost in the noise. Both times are printed.
 //!
 //! Needs a Docker engine with internet access (it builds base/node-24 and
 //! installs from registry.npmjs.org) and the helper image
@@ -60,20 +64,19 @@ const PACKAGE_JSON: &str = r#"{
 }
 "#;
 
-fn timed_install(d: &Daemon, repo: &std::path::Path) -> Duration {
+const NPM_INSTALL: [&str; 7] = [
+    "exec",
+    "--",
+    "npm",
+    "install",
+    "--no-audit",
+    "--no-fund",
+    "--loglevel=error",
+];
+
+fn timed_install(d: &Daemon, repo: &std::path::Path, extra: &[&str]) -> Duration {
     let t = Instant::now();
-    d.ok(
-        &[
-            "exec",
-            "--",
-            "npm",
-            "install",
-            "--no-audit",
-            "--no-fund",
-            "--loglevel=error",
-        ],
-        repo,
-    );
+    d.ok(&[&NPM_INSTALL, extra].concat(), repo);
     t.elapsed()
 }
 
@@ -96,7 +99,7 @@ fn volumes(id: &str) -> Vec<String> {
     v
 }
 
-fn second_install_is_faster(isolation: &str) {
+fn second_install_uses_the_cache(isolation: &str) {
     let d = start_daemon();
     let repo = d.home.join(format!("src/cache-{isolation}"));
     std::fs::create_dir_all(&repo).unwrap();
@@ -127,7 +130,7 @@ fn second_install_is_faster(isolation: &str) {
     );
     assert_eq!(out.trim(), unsafe { libc::getuid() }.to_string());
 
-    let cold = timed_install(&d, &repo);
+    let cold = timed_install(&d, &repo, &[]);
     let cached = d.ok(
         &[
             "exec",
@@ -150,12 +153,20 @@ fn second_install_is_faster(isolation: &str) {
             .trim(),
         "kept"
     );
-    let warm = timed_install(&d, &repo);
-    eprintln!("npm install ({isolation}): cold {cold:?}, warm {warm:?}");
-    assert!(
-        warm < cold.mul_f64(0.8),
-        "second install not measurably faster: cold {cold:?}, warm {warm:?}"
+    // Control: with an empty cache, an offline install has nothing to install from.
+    let empty = d.cli(
+        &[&NPM_INSTALL[..], &["--offline", "--cache=/tmp/empty-cache"]].concat(),
+        &repo,
     );
+    let err = String::from_utf8_lossy(&empty.stderr);
+    assert!(!empty.status.success(), "offline install without a cache");
+    assert!(err.contains("ENOTCACHED"), "{err}");
+    let _ = std::fs::remove_dir_all(repo.join("node_modules"));
+
+    // Everything comes from the cache volume the first sandbox filled.
+    let warm = timed_install(&d, &repo, &["--offline"]);
+    eprintln!("npm install ({isolation}): cold {cold:?}, warm {warm:?}");
+    assert!(repo.join("node_modules/typescript/package.json").is_file());
 
     // --purge removes the volumes.
     let out = d.ok(&["down", "--purge"], &repo);
@@ -167,13 +178,13 @@ fn second_install_is_faster(isolation: &str) {
 #[test]
 fn cache_runc() {
     if ready() {
-        second_install_is_faster("container");
+        second_install_uses_the_cache("container");
     }
 }
 
 #[test]
 fn cache_gvisor() {
     if ready() && has_runsc() {
-        second_install_is_faster("gvisor");
+        second_install_uses_the_cache("gvisor");
     }
 }
