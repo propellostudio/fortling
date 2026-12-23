@@ -306,20 +306,26 @@ mod tests {
             stacks: vec![crate::init::Stack::Node],
             frameworks: vec![],
             registries: vec!["registry.npmjs.org".into()],
+            ..Default::default()
         };
         let text = crate::init::render(
             &d,
             "claude-code",
             crate::catalog::builtin().agent("claude-code").unwrap(),
-        );
+            &crate::init::Choices::detected(&d),
+        )
+        .unwrap();
         let after = allow_host(&text, "github.com", None).unwrap();
         assert_eq!(changed(&text, &after), ["+      - github.com"]);
         // An empty list: `allow: []`.
+        let d = crate::init::Detection::default();
         let empty = crate::init::render(
-            &crate::init::Detection::default(),
+            &d,
             "claude-code",
             crate::catalog::builtin().agent("claude-code").unwrap(),
-        );
+            &crate::init::Choices::detected(&d),
+        )
+        .unwrap();
         let after = allow_host(&empty, "github.com", None).unwrap();
         assert_eq!(
             changed(&empty, &after),

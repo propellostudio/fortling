@@ -35,6 +35,23 @@ export function duration(v: unknown): string {
   return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
+/** A preset, by what it decides. */
+export interface PresetChoice {
+  name: string;
+  /** Every internet host is reachable, not only the allowed ones. */
+  open: boolean;
+  isolation: string;
+  timeout: string;
+}
+
+/** A preset in one line. `gvisor`: this host can have gVisor (macOS cannot). */
+export function presetLine(p: PresetChoice, gvisor: boolean): string {
+  const network = p.open ? "Reaches any internet host" : "Reaches only the hosts you allow";
+  const isolation =
+    p.isolation !== "gvisor" ? "Docker container" : gvisor ? "gVisor sandbox" : "Docker container, as macOS has no gVisor";
+  return `${network}. ${isolation}. Stops after ${duration(p.timeout)}.`;
+}
+
 export function summarize(value: Obj): AccessSummary {
   const runtime = obj(value.runtime);
   const res = obj(runtime.resources);

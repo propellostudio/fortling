@@ -38,6 +38,17 @@ enum Command {
         /// Agent CLI to run: one from `fortling catalog`.
         #[arg(long, default_value = "claude-code")]
         agent: String,
+        /// Security preset: strict, standard or open.
+        #[arg(long, default_value = "standard", value_parser = fortling_spec::presets::NAMES)]
+        preset: String,
+        /// Sandbox image: base/node-24, base/python-3.13, base/go-1.25 or any
+        /// image reference. Default: the one for the detected stack.
+        #[arg(long)]
+        image: Option<String>,
+        /// Host the sandbox may reach, besides the detected package registries.
+        /// Repeat it, or separate hosts with commas.
+        #[arg(long, value_name = "HOST", value_delimiter = ',')]
+        allow: Vec<String>,
         /// Overwrite an existing agent.yaml.
         #[arg(long)]
         force: bool,
@@ -474,9 +485,12 @@ fn run_spec(command: Command) -> Result<()> {
         Command::Init {
             dir,
             agent,
+            preset,
+            image,
+            allow,
             force,
             print,
-        } => cmd_init(&dir, &agent, force, print),
+        } => cmd_init(&dir, &agent, preset, image, allow, force, print),
         Command::Validate { target } => {
             let (path, text) = read_target(&target)?;
             let user = LocalUser::load();
@@ -707,7 +721,15 @@ fn spec_path(file: Option<&Path>) -> Result<PathBuf> {
     p.canonicalize().with_context(|| format!("{}", p.display()))
 }
 
-fn cmd_init(dir: &Path, agent: &str, force: bool, print: bool) -> Result<()> {
+fn cmd_init(
+    dir: &Path,
+    agent: &str,
+    preset: String,
+    image: Option<String>,
+    allow: Vec<String>,
+    force: bool,
+    print: bool,
+) -> Result<()> {
     if !dir.is_dir() {
         bail!("{} is not a directory", dir.display());
     }
@@ -725,7 +747,13 @@ fn cmd_init(dir: &Path, agent: &str, force: bool, print: bool) -> Result<()> {
         )
     })?;
     let detection = init::detect(dir);
-    let text = init::render(&detection, agent, profile);
+    let mut choices = init::Choices::detected(&detection);
+    choices.preset = preset;
+    if let Some(image) = image {
+        choices.image = image;
+    }
+    choices.allow.extend(allow);
+    let text = init::render(&detection, agent, profile, &choices)?;
     // Never write a file we would reject ourselves.
     fortling_spec::resolve(&text, None).context("generated agent.yaml failed validation (bug)")?;
 

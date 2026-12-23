@@ -27,6 +27,7 @@
     "allow-allow-host-preview",
     "allow-allow-host-save",
     "allow-settings-load",
+    "allow-settings-draft",
     "allow-settings-preview",
     "allow-settings-save",
     "allow-terminal-attach",

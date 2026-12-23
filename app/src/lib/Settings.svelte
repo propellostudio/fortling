@@ -3,7 +3,9 @@
   // Schema, for the base file or one profile, one section at a time. Each field
   // shows what the resolved spec has and which layer set it. Saving shows the
   // agent.yaml diff first; the write keeps the file's comments and happens only
-  // if the file is unchanged since.
+  // if the file is unchanged since. With `draft` it edits a new agent.yaml that
+  // is not written yet (Customize): the edits go back to the create dialog,
+  // which shows the whole file, so there is no diff step.
   import { backend, type DiffLine, type FieldOrigin, type Layer, type SettingsView } from "./backend";
   import {
     buildFields,
@@ -21,7 +23,8 @@
     repo,
     name,
     profile,
-    onSaved,
+    draft: newFile,
+    onSaved = () => {},
     onBack,
     onSignIn,
     signInKey = "",
@@ -29,7 +32,8 @@
     repo: string;
     name: string;
     profile: string | null;
-    onSaved: () => void;
+    draft?: { text: string; apply: (changes: FieldChange[]) => Promise<void> };
+    onSaved?: () => void;
     onBack: () => void;
     /** Opens Connect, where the agent sign-in is changed. */
     onSignIn?: () => void;
@@ -68,7 +72,8 @@
   async function load() {
     try {
       // The resolved view follows the scope being edited.
-      view = await backend.settingsLoad(repo, scope ?? profile);
+      const p = scope ?? profile;
+      view = newFile ? await backend.settingsDraft(newFile.text, p) : await backend.settingsLoad(repo, p);
       error = view.problem;
     } catch (e) {
       error = String(e);
@@ -243,6 +248,18 @@
     }
   }
 
+  async function applyDraft() {
+    if (!newFile) return;
+    saving = true;
+    try {
+      await newFile.apply(changesToSend());
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      saving = false;
+    }
+  }
+
   async function save() {
     if (!view || !review) return;
     saving = true;
@@ -398,7 +415,7 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>
       {name}
     </button>
-    <h1>Settings</h1>
+    <h1>{newFile ? "Customize the new agent.yaml" : "Settings"}</h1>
     <span class="spacer"></span>
     <label class="scope muted">
       Editing
@@ -469,12 +486,18 @@
   <div class="savebar">
     <span class="muted">
       {count
-        ? `${count} unsaved change${count === 1 ? "" : "s"}. Applies at the next Start; more access asks for your approval first.`
-        : "No unsaved changes."}
+        ? `${count} unsaved change${count === 1 ? "" : "s"}. ${newFile ? "Nothing is written until you create the file." : "Applies at the next Start; more access asks for your approval first."}`
+        : newFile
+          ? "No changes yet."
+          : "No unsaved changes."}
     </span>
     <button class="btn large" disabled={count === 0 && Object.keys(drafts).length === 0} onclick={reset}>Discard</button>
-    <button class="btn large primary" disabled={!view?.file || count === 0 || Object.keys(pending.errors).length > 0} onclick={showReview}>
-      Review and save
+    <button
+      class="btn large primary"
+      disabled={saving || !view?.file || count === 0 || Object.keys(pending.errors).length > 0}
+      onclick={newFile ? applyDraft : showReview}
+    >
+      {newFile ? "Use these changes" : "Review and save"}
     </button>
   </div>
 </div>

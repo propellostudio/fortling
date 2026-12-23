@@ -99,6 +99,44 @@ fn init_refuses_to_overwrite_without_force() {
 }
 
 #[test]
+fn init_takes_a_preset_an_image_and_hosts() {
+    let repo = copy_fixture("nextjs-sample");
+    let text = ok(&fortling(
+        &[
+            "init",
+            "--print",
+            "--preset",
+            "strict",
+            "--image",
+            "base/go-1.25",
+            "--allow",
+            "github.com,*.example.com",
+            "--allow",
+            "registry.npmjs.org",
+        ],
+        repo.path(),
+    ));
+    let (resolved, spec, _) = fortling_spec::resolve(&text, None).unwrap();
+    assert_eq!(resolved.preset, "strict");
+    assert_eq!(spec.runtime.image, "base/go-1.25");
+    // The detected registry stays; naming it again changes nothing.
+    assert_eq!(
+        spec.network.egress.allow,
+        ["registry.npmjs.org", "github.com", "*.example.com"]
+    );
+
+    let bad = fortling(&["init", "--allow", "https://github.com"], repo.path());
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("not a host name"));
+    assert!(
+        !fortling(&["init", "--preset", "lax"], repo.path())
+            .status
+            .success()
+    );
+    assert!(!repo.path().join("agent.yaml").exists());
+}
+
+#[test]
 fn resolve_shows_layers_and_profiles() {
     let repo = copy_fixture("nextjs-sample");
     std::fs::write(

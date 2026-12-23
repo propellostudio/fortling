@@ -55,6 +55,10 @@ choice, with its reasons and the alternatives rejected, is in
 
 ## `agent.yaml`
 
+Commit `agent.yaml` with the project, so everyone who works on it gets the same
+sandbox. It names secrets but never holds their values, and whatever it grants
+beyond the baseline still needs your approval on your machine.
+
 `fortling init` detects your stack and writes a commented starting point, like:
 
 ```yaml
@@ -67,7 +71,7 @@ agent:
 
 runtime:
   image: base/node-24
-  resources: { cpus: 2, memory: 4Gi }
+  # resources: { cpus: 2, memory: 4Gi, timeout: 4h }  # the preset's values
   # isolation: gvisor   # stronger isolation (Linux); the strict preset's default
 
 network:

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { duration, memory, summarize } from "../src/lib/access.ts";
+import { duration, memory, presetLine, summarize } from "../src/lib/access.ts";
 
 test("summarizes a standard starter", () => {
   const s = summarize({
@@ -23,6 +23,14 @@ test("open network, no hosts, no previews", () => {
   assert.equal(s.network, "Open to the internet.");
   assert.equal(s.previews, "Off.");
   assert.equal(summarize({}).network, "Blocked entirely.");
+});
+
+test("a preset in one line", () => {
+  const strict = { name: "strict", open: false, isolation: "gvisor", timeout: "2h" };
+  assert.equal(presetLine(strict, true), "Reaches only the hosts you allow. gVisor sandbox. Stops after 2 hours.");
+  assert.match(presetLine(strict, false), /Docker container, as macOS has no gVisor/);
+  const open = { name: "open", open: true, isolation: "container", timeout: "8h" };
+  assert.equal(presetLine(open, true), "Reaches any internet host. Docker container. Stops after 8 hours.");
 });
 
 test("units", () => {

@@ -1,6 +1,8 @@
 // The only module that talks to the host. Inside Tauri it uses IPC; the same UI
 // will later run as a web console against the daemon's HTTP API, so keep every
 // host call behind this interface.
+import type { PresetChoice } from "./access";
+import type { InitChoices } from "./initDraft";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -64,7 +66,9 @@ export interface SessionStatus {
 
 export type OpenResult =
   | { kind: "ready"; session: SessionStatus; actions: string[]; warnings: string[] }
-  | { kind: "needsApproval"; changes: Change[]; digest: string };
+  | { kind: "needsApproval"; changes: Change[]; digest: string }
+  /** No agent.yaml in the folder (deleted since it was opened). */
+  | { kind: "noSpec" };
 
 export interface AgentState {
   command: string[];
@@ -164,8 +168,21 @@ export interface RepoCheck {
 
 /** The starter agent.yaml for a repo without one, for review. */
 export interface InitPreview {
+  /** Send back to change a choice or save. */
+  choices: InitChoices;
+  /** What the file in `text` says, Customize's edits included. */
   agent: string;
+  preset: string;
+  image: string;
+  allow: string[];
   agents: { name: string; label: string }[];
+  presets: PresetChoice[];
+  /** Catalog images; `marker`: the file in the repo that suggests it. */
+  images: { image: string; label: string; marker: string | null }[];
+  /** Stacks and frameworks found in the repo. */
+  detected: string[];
+  /** Whether this host can have gVisor (macOS cannot). */
+  gvisor: boolean;
   text: string;
   /** The starter resolved (preset and sign-in included), for the summary. */
   resolved: ResolvedView;
@@ -187,10 +204,10 @@ export type MenuAction = "open-project" | "close-project";
 
 export interface Backend {
   repoCheck(repo: string): Promise<RepoCheck>;
-  /** The agent.yaml `fortling init` would write (`agent` null: the default agent). Nothing is written. */
-  initPreview(repo: string, agent: string | null): Promise<InitPreview>;
+  /** The agent.yaml `fortling init` would write; choices left out are detected. Nothing is written. */
+  initPreview(repo: string, choices: Partial<InitChoices>): Promise<InitPreview>;
   /** Write that agent.yaml, if it is still what `text` shows and none exists yet. */
-  initSave(repo: string, agent: string, text: string): Promise<void>;
+  initSave(repo: string, choices: InitChoices, text: string): Promise<void>;
   projects(): Promise<Projects>;
   /** A project opened with a valid agent.yaml: newest recent, reopened at launch. */
   projectOpened(repo: string, profile: string | null): Promise<void>;
@@ -216,6 +233,8 @@ export interface Backend {
   /** Write that change, if agent.yaml still reads `before`. */
   allowHostSave(repo: string, profile: string | null, host: string, before: string): Promise<void>;
   settingsLoad(repo: string, profile: string | null): Promise<SettingsView>;
+  /** The same for a new agent.yaml that is not written yet. */
+  settingsDraft(text: string, profile: string | null): Promise<SettingsView>;
   settingsPreview(before: string, changes: FieldChange[]): Promise<{ diff: DiffLine[] }>;
   settingsSave(repo: string, before: string, changes: FieldChange[]): Promise<void>;
   terminalAttach(session: string, cols: number, rows: number, onEvent: (e: TermEvent) => void): Promise<number>;
@@ -244,8 +263,8 @@ export interface Backend {
 
 const tauriBackend: Backend = {
   repoCheck: (repo) => invoke<RepoCheck>("repo_check", { repo }),
-  initPreview: (repo, agent) => invoke<InitPreview>("init_preview", { repo, agent }),
-  initSave: (repo, agent, text) => invoke("init_save", { repo, agent, text }),
+  initPreview: (repo, choices) => invoke<InitPreview>("init_preview", { repo, choices }),
+  initSave: (repo, choices, text) => invoke("init_save", { repo, choices, text }),
   projects: () => invoke<Projects>("projects_get"),
   projectOpened: (repo, profile) => invoke("project_opened", { repo, profile }),
   projectClosed: (forget) => invoke("project_closed", { forget }),
@@ -266,6 +285,7 @@ const tauriBackend: Backend = {
   allowHostPreview: (repo, profile, host) => invoke<AllowPreview>("allow_host_preview", { repo, profile, host }),
   allowHostSave: (repo, profile, host, before) => invoke("allow_host_save", { repo, profile, host, before }),
   settingsLoad: (repo, profile) => invoke<SettingsView>("settings_load", { repo, profile }),
+  settingsDraft: (text, profile) => invoke<SettingsView>("settings_draft", { text, profile }),
   settingsPreview: (before, changes) => invoke<{ diff: DiffLine[] }>("settings_preview", { before, changes }),
   settingsSave: (repo, before, changes) => invoke("settings_save", { repo, before, changes }),
   terminalAttach: (session, cols, rows, onEvent) => {
@@ -312,6 +332,7 @@ const unavailable: Backend = {
   allowHostPreview: noBackend,
   allowHostSave: noBackend,
   settingsLoad: noBackend,
+  settingsDraft: noBackend,
   settingsPreview: noBackend,
   settingsSave: noBackend,
   terminalAttach: noBackend,

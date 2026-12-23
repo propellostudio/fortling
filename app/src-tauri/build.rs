@@ -24,6 +24,7 @@ fn main() {
             "allow_host_preview",
             "allow_host_save",
             "settings_load",
+            "settings_draft",
             "settings_preview",
             "settings_save",
             "terminal_attach",

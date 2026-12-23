@@ -9,7 +9,8 @@
 //!   drops removed ones and adds new ones after the last item;
 //! - a missing field is added under its parent, or replaces a commented-out
 //!   template line for it (`# isolation: container  # ...` in `fortling init`'s
-//!   file), keeping that line's trailing comment;
+//!   file), keeping that line's trailing comment. For a field inside a
+//!   commented-out `# section: { ... }`, only that field becomes set;
 //! - a removed field takes its lines with it; a section left empty becomes
 //!   `{}` so the comments under it stay;
 //! - anything in flow style (`{ ... }`) on the way is rewritten as a block.
@@ -194,7 +195,7 @@ fn key_text(k: &str) -> String {
 }
 
 /// A scalar as YAML on one line, or `None` if it needs more.
-fn scalar_text(v: &Value) -> Option<String> {
+pub(crate) fn scalar_text(v: &Value) -> Option<String> {
     match v {
         Value::Null => Some("null".into()),
         Value::Bool(b) => Some(b.to_string()),
@@ -488,10 +489,14 @@ impl Doc {
     /// Add `rest` (the missing part of the path) under `parent`, at indent `ci`.
     fn insert(&mut self, parent: Option<usize>, ci: usize, rest: &[String], v: &Value) {
         let (s, e) = self.range(parent);
-        let pad = " ".repeat(ci);
         // A commented-out template line for this key: uncomment it in place.
-        if rest.len() == 1
-            && let Some(t) = inline_text(v)
+        // Without a value on it (`# secrets:`), it heads a commented block: a
+        // field inside that is added below instead.
+        let (first, deeper) = rest.split_first().expect("non-empty path");
+        let nested = deeper.iter().rev().fold(v.clone(), |v, k| {
+            Value::Object(Map::from_iter([(k.clone(), v)]))
+        });
+        if (!deeper.is_empty() || inline_text(v).is_some())
             && let Some(j) = (s..self.lines.len().min(e.max(s) + 64))
                 .take_while(|&j| j < self.lines.len())
                 .find(|&j| {
@@ -499,14 +504,18 @@ impl Doc {
                     indent_of(l) == ci
                         && l[ci..]
                             .strip_prefix("# ")
-                            .and_then(|r| r.strip_prefix(&format!("{}:", rest[0])))
-                            .is_some_and(|r| r.is_empty() || r.starts_with(' '))
+                            .and_then(|r| r.strip_prefix(&format!("{first}:")))
+                            .is_some_and(|r| {
+                                (r.is_empty() || r.starts_with(' '))
+                                    && (deeper.is_empty() || !code(r).trim().is_empty())
+                            })
                         && (j < e || parent.is_none() || self.within_parent(parent, j))
                 })
         {
             let old = self.lines[j][ci + 2..].to_string();
             let tail = tail_comment(&old).to_string();
-            self.lines[j] = format!("{pad}{}: {t}{tail}", key_text(&rest[0]));
+            let new = key_lines(first, &nested, ci, &tail);
+            self.lines.splice(j..=j, new);
             return;
         }
         let mut lines = vec![];
@@ -580,12 +589,15 @@ mod tests {
             stacks: vec![crate::init::Stack::Node],
             frameworks: vec![],
             registries: vec!["registry.npmjs.org".into()],
+            ..Default::default()
         };
         crate::init::render(
             &d,
             "claude-code",
             crate::catalog::builtin().agent("claude-code").unwrap(),
+            &crate::init::Choices::detected(&d),
         )
+        .unwrap()
     }
 
     #[test]
@@ -673,8 +685,15 @@ mod tests {
             v["secrets"]["NPM_TOKEN"]["hosts"],
             json!(["registry.npmjs.org"])
         );
-        // The flow-style resources line was rewritten as a block, nothing else moved.
-        assert!(after.contains("  resources:  # timeout comes from the preset (standard: 4h)\n    cpus: 2\n    memory: 4Gi\n    timeout: 8h"), "{after}");
+        // The commented resources line became a block with only what was set.
+        assert!(
+            after.contains(
+                "  resources:  # what is not set here follows the preset\n    timeout: 8h\n"
+            ),
+            "{after}"
+        );
+        assert!(!after.contains("# resources:"), "{after}");
+        assert!(after.contains("# secrets:"), "{after}");
         assert!(after.contains("# Lines commented out below show what the preset sets."));
     }
 

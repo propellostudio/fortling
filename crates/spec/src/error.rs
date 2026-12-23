@@ -33,6 +33,10 @@ pub enum Error {
     #[error("invalid resolved spec: {0}")]
     Invalid(String),
 
+    /// A choice for a new agent.yaml that cannot be used.
+    #[error("{0}")]
+    Choice(String),
+
     #[error("internal error: {0}")]
     Internal(String),
 }

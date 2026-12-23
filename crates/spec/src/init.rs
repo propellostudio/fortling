@@ -6,7 +6,11 @@
 use std::fs;
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+
+use crate::Error;
+use crate::catalog::Agent;
+use crate::settings::scalar_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stack {
@@ -16,6 +20,8 @@ pub enum Stack {
 }
 
 impl Stack {
+    pub const ALL: [Stack; 3] = [Stack::Node, Stack::Python, Stack::Go];
+
     pub fn image(self) -> &'static str {
         match self {
             Stack::Node => "base/node-24",
@@ -24,7 +30,7 @@ impl Stack {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Stack::Node => "Node.js",
             Stack::Python => "Python",
@@ -38,13 +44,89 @@ impl Stack {
 pub struct Detection {
     /// Detected stacks, primary first.
     pub stacks: Vec<Stack>,
+    /// The file each stack was recognised by, in the order of `stacks`.
+    pub markers: Vec<&'static str>,
     /// Frameworks worth mentioning (e.g. "Next.js", "Vite").
     pub frameworks: Vec<String>,
     /// Package registries the detected tooling needs.
     pub registries: Vec<String>,
 }
 
-use crate::catalog::Agent;
+impl Detection {
+    /// The file `stack` was recognised by, if it was.
+    pub fn marker(&self, stack: Stack) -> Option<&'static str> {
+        let i = self.stacks.iter().position(|s| *s == stack)?;
+        self.markers.get(i).copied()
+    }
+
+    /// The detected stacks and frameworks by name, primary first.
+    pub fn labels(&self) -> Vec<String> {
+        let stacks = self.stacks.iter().map(|s| s.label().to_string());
+        stacks.chain(self.frameworks.iter().cloned()).collect()
+    }
+}
+
+/// What the person decides about the starter besides the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choices {
+    /// Preset name ([`crate::presets::NAMES`]).
+    pub preset: String,
+    /// `runtime.image`: a catalog image or any image reference.
+    pub image: String,
+    /// `network.egress.allow`.
+    pub allow: Vec<String>,
+}
+
+impl Choices {
+    /// What detection suggests: the standard preset, the primary stack's image
+    /// and the registries its tooling needs.
+    pub fn detected(d: &Detection) -> Self {
+        Self {
+            preset: crate::presets::DEFAULT.into(),
+            image: d.stacks.first().unwrap_or(&Stack::Node).image().into(),
+            allow: d.registries.clone(),
+        }
+    }
+
+    /// Normalized (hosts lowercase, no duplicates), or what is wrong with them.
+    pub fn checked(&self) -> Result<Self, Error> {
+        if !crate::presets::NAMES.contains(&self.preset.as_str()) {
+            return Err(Error::Choice(format!(
+                "unknown preset '{}' (use {})",
+                self.preset,
+                crate::presets::NAMES.join(", ")
+            )));
+        }
+        let image = self.image.trim();
+        if !image.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || !image
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-/:@".contains(c))
+        {
+            return Err(Error::Choice(format!(
+                "'{image}' is not an image name (e.g. base/node-24 or ghcr.io/me/dev:1)"
+            )));
+        }
+        let mut allow = vec![];
+        for h in &self.allow {
+            let h = h.trim();
+            let host = h.strip_suffix('.').unwrap_or(h).to_ascii_lowercase();
+            // The schema's own rule for hosts.
+            let probe = json!({"version": 1, "network": {"egress": {"allow": [host]}}});
+            if crate::load::validate_value(&probe).is_err() {
+                return Err(Error::Choice(format!(
+                    "'{h}' is not a host name (use example.com, or *.example.com for its subdomains)"
+                )));
+            }
+            push_unique(&mut allow, &host);
+        }
+        Ok(Self {
+            preset: self.preset.clone(),
+            image: image.into(),
+            allow,
+        })
+    }
+}
 
 fn exists(dir: &Path, name: &str) -> bool {
     dir.join(name).exists()
@@ -62,6 +144,7 @@ pub fn detect(dir: &Path) -> Detection {
 
     if exists(dir, "package.json") {
         d.stacks.push(Stack::Node);
+        d.markers.push("package.json");
         push_unique(&mut d.registries, "registry.npmjs.org");
         if exists(dir, "yarn.lock") || exists(dir, ".yarnrc.yml") {
             push_unique(&mut d.registries, "registry.yarnpkg.com");
@@ -90,23 +173,25 @@ pub fn detect(dir: &Path) -> Detection {
         }
     }
 
-    if [
+    if let Some(marker) = [
         "pyproject.toml",
         "requirements.txt",
         "setup.py",
         "Pipfile",
         "uv.lock",
     ]
-    .iter()
-    .any(|f| exists(dir, f))
+    .into_iter()
+    .find(|f| exists(dir, f))
     {
         d.stacks.push(Stack::Python);
+        d.markers.push(marker);
         push_unique(&mut d.registries, "pypi.org");
         push_unique(&mut d.registries, "files.pythonhosted.org");
     }
 
     if exists(dir, "go.mod") {
         d.stacks.push(Stack::Go);
+        d.markers.push("go.mod");
         push_unique(&mut d.registries, "proxy.golang.org");
         push_unique(&mut d.registries, "sum.golang.org");
     }
@@ -114,38 +199,68 @@ pub fn detect(dir: &Path) -> Detection {
     d
 }
 
-/// Render the starter `agent.yaml` for agent `name`, as the catalog describes it.
-pub fn render(d: &Detection, name: &str, agent: &Agent) -> String {
-    let primary = d.stacks.first().copied().unwrap_or(Stack::Node);
-    let mut detected: Vec<String> = d.stacks.iter().map(|s| s.label().to_string()).collect();
-    detected.extend(d.frameworks.iter().cloned());
-    let detected = if detected.is_empty() {
-        "nothing specific (defaulting to the Node image, which every agent CLI runs on)".to_string()
+/// Render the starter `agent.yaml` for agent `name`, as the catalog describes
+/// it, with `choices`. Fails only if a choice is not usable.
+pub fn render(
+    d: &Detection,
+    name: &str,
+    agent: &Agent,
+    choices: &Choices,
+) -> Result<String, Error> {
+    let choices = choices.checked()?;
+    let image = &choices.image;
+    let scalar = |s: &str| scalar_text(&Value::String(s.into())).expect("a string is a scalar");
+
+    let labels = d.labels();
+    let detected = if !labels.is_empty() {
+        labels.join(", ")
+    } else if image == Stack::Node.image() {
+        "nothing specific (defaulting to the Node image, which every agent CLI runs on)".into()
     } else {
-        detected.join(", ")
+        "nothing specific".into()
     };
-    let other_stacks = if d.stacks.len() > 1 {
+    // Stacks a catalog image leaves out. What another image has is not known.
+    let others: Vec<&str> = d
+        .stacks
+        .iter()
+        .filter(|s| s.image() != image)
+        .map(|s| s.label())
+        .collect();
+    let other_stacks = if !others.is_empty() && Stack::ALL.iter().any(|s| s.image() == image) {
         format!(
-            "\n  # Also detected: {}. The image covers the primary stack only;\n  # add toolchains in a custom image if you need them.",
-            d.stacks[1..]
-                .iter()
-                .map(|s| s.label())
-                .collect::<Vec<_>>()
-                .join(", ")
+            "\n  # Also detected: {}. The image covers one stack only;\n  # add toolchains in a custom image if you need them.",
+            others.join(", ")
         )
     } else {
         String::new()
     };
 
-    let mut allow: Vec<String> = vec![];
-    for r in &d.registries {
-        push_unique(&mut allow, r);
-    }
-    let allow = if allow.is_empty() {
+    let allow = if choices.allow.is_empty() {
         " []\n".to_string()
     } else {
-        let items: String = allow.iter().map(|h| format!("      - {h}\n")).collect();
+        let items: String = choices
+            .allow
+            .iter()
+            .map(|h| format!("      - {}\n", scalar(h)))
+            .collect();
         format!("\n{items}")
+    };
+
+    // The commented-out lines show the chosen preset's own values.
+    let preset = crate::presets::load(&choices.preset).expect("checked");
+    let runtime = &preset["runtime"];
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let isolation = text(&runtime["isolation"]);
+    let resources = format!(
+        "{{ cpus: {}, memory: {}, timeout: {} }}",
+        runtime["resources"]["cpus"],
+        text(&runtime["resources"]["memory"]),
+        text(&runtime["resources"]["timeout"]),
+    );
+    let egress = if preset["network"]["egress"]["default"] == "allow" {
+        "# default: allow    # the preset allows every host; the list below matters only with deny"
+    } else {
+        "# default: deny     # the preset blocks everything not allowed below"
     };
 
     let mut env: Vec<(&str, &str)> = agent
@@ -166,13 +281,13 @@ pub fn render(d: &Detection, name: &str, agent: &Agent) -> String {
         format!("  env:\n{lines}")
     };
 
-    format!(
+    Ok(format!(
         r#"# agent.yaml: how to run an AI coding agent on this repo, in a sandbox.
 # Generated by `fortling init`. Detected: {detected}.
 # Schema: schema/agent.schema.json. Merge order: preset, then this file, then --profile.
 # Lists replace earlier layers; use a trailing '+' (e.g. allow+) to append instead.
 version: 1
-preset: standard        # strict | standard | open
+preset: {preset_name:<8}        # strict | standard | open
 
 agent:
   name: {name}
@@ -182,9 +297,9 @@ agent:
 # it here; anything you leave commented follows the preset.
 runtime:
   # driver: docker
-  # isolation: container  # standard: container; strict: gvisor (Linux only)
+  # isolation: {isolation}  # standard: container; strict: gvisor (Linux only)
   image: {image}{other_stacks}
-  resources: {{ cpus: 2, memory: 4Gi }}  # timeout comes from the preset (standard: 4h)
+  # resources: {resources}  # what is not set here follows the preset
 
 workspace:
   # mount: "."          # this repo, read-write at /workspace; nothing else is mounted
@@ -193,7 +308,7 @@ workspace:
 
 network:
   egress:
-    # default: deny     # the preset blocks everything not allowed below
+    {egress}
     # The agent's own API hosts are added by fortling once you sign in
     # (`fortling auth connect {name}`, or Connect in the app). Your credential is
     # per user, not part of this file.
@@ -213,8 +328,9 @@ profiles:
   #   network: {{ egress: {{ allow: [registry.npmjs.org] }} }}
 "#,
         command = serde_json::to_string(&agent.command).expect("strings serialize"),
-        image = primary.image(),
-    )
+        preset_name = choices.preset,
+        image = scalar(image),
+    ))
 }
 
 #[cfg(test)]
@@ -234,7 +350,11 @@ mod tests {
     }
 
     fn render(d: &Detection, name: &str) -> String {
-        super::render(d, name, agent(name).unwrap())
+        render_with(d, name, &Choices::detected(d)).unwrap()
+    }
+
+    fn render_with(d: &Detection, name: &str, c: &Choices) -> Result<String, Error> {
+        super::render(d, name, agent(name).unwrap(), c)
     }
 
     fn assert_valid(text: &str) -> crate::ResolvedSpec {
@@ -372,9 +492,98 @@ mod tests {
     #[test]
     fn every_agent_renders_valid() {
         for (name, a) in &crate::catalog::builtin().agents {
-            let spec = assert_valid(&super::render(&Detection::default(), name, a));
+            let d = Detection::default();
+            let text = super::render(&d, name, a, &Choices::detected(&d)).unwrap();
+            let spec = assert_valid(&text);
             assert_eq!(&spec.agent.name, name);
             assert_eq!(spec.agent.command, a.command);
+        }
+    }
+
+    #[test]
+    fn choices_are_what_the_file_says() {
+        let d = detect(repo(&[("package.json", "{}"), ("go.mod", "module x\n")]).path());
+        assert_eq!(d.marker(Stack::Go), Some("go.mod"));
+        assert_eq!(d.marker(Stack::Python), None);
+        let c = Choices {
+            preset: "strict".into(),
+            image: "base/go-1.25".into(),
+            allow: ["GitHub.com.", " *.example.com", "github.com", "123"]
+                .map(String::from)
+                .to_vec(),
+        };
+        let text = render_with(&d, "codex", &c).unwrap();
+        let (r, spec, warnings) = crate::resolve(&text, None).unwrap();
+        assert_eq!(r.preset, "strict");
+        assert_eq!(spec.runtime.image, "base/go-1.25");
+        assert_eq!(
+            spec.network.egress.allow,
+            ["github.com", "*.example.com", "123"]
+        );
+        assert!(text.contains("# Also detected: Node.js."), "{text}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        // Another image: no claim about what it covers.
+        let c = Choices {
+            image: "ghcr.io/me/dev:1".into(),
+            ..Choices::detected(&d)
+        };
+        let text = render_with(&d, "codex", &c).unwrap();
+        assert_eq!(assert_valid(&text).runtime.image, "ghcr.io/me/dev:1");
+        assert!(!text.contains("Also detected"), "{text}");
+    }
+
+    #[test]
+    fn unusable_choices_are_refused() {
+        let d = Detection::default();
+        let with = |f: &dyn Fn(&mut Choices)| {
+            let mut c = Choices::detected(&d);
+            f(&mut c);
+            render_with(&d, "codex", &c).unwrap_err().to_string()
+        };
+        assert!(with(&|c| c.preset = "lax".into()).contains("unknown preset 'lax'"));
+        for bad in ["", "a b", "x\npreset: open", "-x", "x # y"] {
+            let e = with(&|c| c.image = bad.into());
+            assert!(e.contains("not an image name"), "{e}");
+        }
+        for bad in [
+            "",
+            "*",
+            "https://a.com/",
+            "a.com\n      - b.com",
+            "a.com:443",
+        ] {
+            let e = with(&|c| c.allow = vec![bad.into()]);
+            assert!(e.contains("not a host name"), "{e}");
+        }
+    }
+
+    /// Commented-out lines say what the preset sets: uncommenting them all
+    /// changes nothing.
+    #[test]
+    fn commented_lines_match_the_preset() {
+        for preset in crate::presets::NAMES {
+            let d = Detection::default();
+            let c = Choices {
+                preset: preset.into(),
+                ..Choices::detected(&d)
+            };
+            let text = render_with(&d, "codex", &c).unwrap();
+            let mut pinned = text.clone();
+            for key in [
+                "driver",
+                "isolation",
+                "resources",
+                "mount",
+                "protected",
+                "default",
+            ] {
+                let line = format!("# {key}: ");
+                assert_eq!(pinned.matches(&line).count(), 1, "{key}\n{text}");
+                pinned = pinned.replace(&line, &format!("{key}: "));
+            }
+            let value = |t: &str| crate::resolve(t, None).unwrap().0.value;
+            assert_eq!(value(&pinned), value(&text), "{preset}");
         }
     }
 }

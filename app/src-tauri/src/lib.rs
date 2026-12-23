@@ -216,24 +216,91 @@ struct AgentChoice {
     label: String,
 }
 
+/// What a preset means, for choosing one.
+#[derive(Serialize)]
+struct PresetChoice {
+    name: &'static str,
+    /// Every internet host is reachable, not only the allowed ones.
+    open: bool,
+    isolation: String,
+    timeout: String,
+}
+
+#[derive(Serialize)]
+struct ImageChoice {
+    image: &'static str,
+    label: &'static str,
+    /// The file in the repo that suggests it.
+    marker: Option<&'static str>,
+}
+
+/// The person's choices for a new agent.yaml; what is not set is detected.
+#[derive(Serialize, serde::Deserialize, Default)]
+struct InitChoices {
+    agent: Option<String>,
+    preset: Option<String>,
+    image: Option<String>,
+    allow: Option<Vec<String>>,
+    /// Edits made in Customize (the settings form), applied to the rendered
+    /// file in order.
+    #[serde(default)]
+    changes: Vec<fortling_spec::settings::Change>,
+}
+
 #[derive(Serialize)]
 struct InitPreview {
+    /// All choices, detected ones filled in: send back to change or save.
+    choices: InitChoices,
+    /// What the file below says, Customize's edits included.
     agent: String,
-    /// Every catalog agent, to choose from.
+    preset: String,
+    image: String,
+    allow: Vec<String>,
+    /// Every catalog agent, preset and catalog image, to choose from.
     agents: Vec<AgentChoice>,
+    presets: Vec<PresetChoice>,
+    images: Vec<ImageChoice>,
+    /// Stacks and frameworks found in the repo.
+    detected: Vec<String>,
+    /// Whether this host can have gVisor at all (macOS cannot, and runs the
+    /// strict preset with container isolation).
+    gvisor: bool,
     /// The starter agent.yaml, for review; pass back to `init_save`.
     text: String,
     /// It resolved (preset and sign-in included), for the plain-language summary.
     resolved: ResolvedView,
 }
 
-/// The starter agent.yaml `fortling init` would write for `agent` (default: the
-/// first catalog agent, Claude Code if present). Nothing is written.
-fn init_render(dir: &std::path::Path, agent: Option<&str>) -> Result<InitPreview, String> {
+fn preset_choices() -> Vec<PresetChoice> {
+    fortling_spec::presets::NAMES
+        .into_iter()
+        .map(|name| {
+            let p = fortling_spec::presets::load(name).expect("built-in preset");
+            let text = |ptr: &str| {
+                p.pointer(ptr)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            PresetChoice {
+                name,
+                open: text("/network/egress/default") == "allow",
+                isolation: text("/runtime/isolation"),
+                timeout: text("/runtime/resources/timeout"),
+            }
+        })
+        .collect()
+}
+
+/// The starter agent.yaml `fortling init` would write with these choices
+/// (default agent: Claude Code if the catalog has it, else its first). Nothing
+/// is written.
+fn init_render(dir: &std::path::Path, choices: InitChoices) -> Result<InitPreview, String> {
+    use fortling_spec::init;
     let (_, loaded) = user_settings_and_catalog();
     let catalog = &loaded.catalog;
-    let name = match agent {
-        Some(a) => a.to_string(),
+    let name = match choices.agent {
+        Some(a) => a,
         None if catalog.agent("claude-code").is_some() => "claude-code".into(),
         None => catalog
             .agents
@@ -245,7 +312,19 @@ fn init_render(dir: &std::path::Path, agent: Option<&str>) -> Result<InitPreview
     let entry = catalog
         .agent(&name)
         .ok_or_else(|| format!("unknown agent '{name}'"))?;
-    let text = fortling_spec::init::render(&fortling_spec::init::detect(dir), &name, entry);
+    let detection = init::detect(dir);
+    let found = init::Choices::detected(&detection);
+    let chosen = init::Choices {
+        preset: choices.preset.unwrap_or(found.preset),
+        image: choices.image.unwrap_or(found.image),
+        allow: choices.allow.unwrap_or(found.allow),
+    }
+    .checked()
+    .map_err(|e| e.to_string())?;
+    let text = init::render(&detection, &name, entry, &chosen).map_err(|e| e.to_string())?;
+    let text =
+        fortling_spec::settings::apply(&text, &choices.changes).map_err(|e| e.to_string())?;
+    let (file, spec, _) = fortling_spec::resolve(&text, None).map_err(|e| e.to_string())?;
     // Never offer a file we would reject ourselves.
     let resolved = resolve_text(&text, None)
         .map_err(|e| format!("the generated agent.yaml failed validation (bug): {e}"))?;
@@ -259,28 +338,49 @@ fn init_render(dir: &std::path::Path, agent: Option<&str>) -> Result<InitPreview
                 label: a.label.clone(),
             })
             .collect(),
-        agent: name,
+        presets: preset_choices(),
+        images: init::Stack::ALL
+            .into_iter()
+            .map(|s| ImageChoice {
+                image: s.image(),
+                label: s.label(),
+                marker: detection.marker(s),
+            })
+            .collect(),
+        detected: detection.labels(),
+        gvisor: !cfg!(target_os = "macos"),
+        agent: spec.agent.name,
+        preset: file.preset,
+        image: spec.runtime.image,
+        allow: spec.network.egress.allow,
+        choices: InitChoices {
+            agent: Some(name),
+            preset: Some(chosen.preset),
+            image: Some(chosen.image),
+            allow: Some(chosen.allow),
+            changes: choices.changes,
+        },
         text,
     })
 }
 
 #[tauri::command]
-fn init_preview(repo: String, agent: Option<String>) -> Result<InitPreview, String> {
+fn init_preview(repo: String, choices: InitChoices) -> Result<InitPreview, String> {
     let path = spec_path_of(&repo)?;
     if path.exists() {
         return Err(format!("{} already exists", path.display()));
     }
-    init_render(path.parent().unwrap(), agent.as_deref())
+    init_render(path.parent().unwrap(), choices)
 }
 
-/// Write the starter shown by `init_preview`. It is rendered again here, not
-/// taken from the UI, and written only if it still matches `text` (what the
-/// person reviewed) and no agent.yaml exists yet.
+/// Write the starter shown by `init_preview`. It is rendered again here from
+/// the same choices, not taken from the UI, and written only if it still
+/// matches `text` (what the person reviewed) and no agent.yaml exists yet.
 #[tauri::command]
-fn init_save(repo: String, agent: String, text: String) -> Result<(), String> {
+fn init_save(repo: String, choices: InitChoices, text: String) -> Result<(), String> {
     use std::io::Write;
     let path = spec_path_of(&repo)?;
-    let now = init_render(path.parent().unwrap(), Some(&agent))?;
+    let now = init_render(path.parent().unwrap(), choices)?;
     if now.text != text {
         return Err("the repository changed since agent.yaml was shown; review it again".into());
     }
@@ -584,6 +684,16 @@ struct SettingsView {
 fn settings_load(repo: String, profile: Option<String>) -> Result<SettingsView, String> {
     let path = spec_path_of(&repo)?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    settings_view(text, profile)
+}
+
+/// The settings form for a new agent.yaml that is not written yet (Customize).
+#[tauri::command]
+fn settings_draft(text: String, profile: Option<String>) -> Result<SettingsView, String> {
+    settings_view(text, profile)
+}
+
+fn settings_view(text: String, profile: Option<String>) -> Result<SettingsView, String> {
     let schema = serde_json::from_str(fortling_spec::SCHEMA_JSON).map_err(|e| e.to_string())?;
     let profile = profile.filter(|p| !p.is_empty());
     let (file, problem) = match fortling_spec::load::parse_and_validate(&text) {
@@ -592,7 +702,7 @@ fn settings_load(repo: String, profile: Option<String>) -> Result<SettingsView, 
     };
     let resolved = file
         .as_ref()
-        .and_then(|_| resolve_spec(repo.clone(), profile).ok());
+        .and_then(|_| resolve_text(&text, profile.as_deref()).ok());
     Ok(SettingsView {
         schema,
         text,
@@ -653,6 +763,8 @@ enum OpenResult {
         changes: Vec<Change>,
         digest: String,
     },
+    /// The folder has no agent.yaml (deleted since it was opened): offer one.
+    NoSpec,
 }
 
 /// `fortling up` for a repository folder.
@@ -665,11 +777,7 @@ async fn open_repo(
     let dir = std::fs::canonicalize(&repo).map_err(|e| format!("{repo}: {e}"))?;
     let spec_path = dir.join(fortling_spec::SPEC_FILE_NAME);
     if !spec_path.is_file() {
-        return Err(format!(
-            "{} has no {}: run `fortling init` there first",
-            dir.display(),
-            fortling_spec::SPEC_FILE_NAME
-        ));
+        return Ok(OpenResult::NoSpec);
     }
     let req = UpRequest {
         spec_path,
@@ -893,6 +1001,7 @@ pub fn run() {
             allow_host_preview,
             allow_host_save,
             settings_load,
+            settings_draft,
             settings_preview,
             settings_save,
             terminal_attach,
@@ -916,6 +1025,133 @@ pub fn run() {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn init_choices_are_rendered_and_detected_ones_filled_in() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/nextjs-sample");
+        let p = init_render(&dir, InitChoices::default()).unwrap();
+        assert_eq!(p.preset, "standard");
+        assert_eq!(p.image, "base/node-24");
+        assert_eq!(p.allow, ["registry.npmjs.org"]);
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            v["images"][0],
+            json!({"image": "base/node-24", "label": "Node.js", "marker": "package.json"})
+        );
+        assert_eq!(
+            v["presets"][0],
+            json!({"name": "strict", "open": false, "isolation": "gvisor", "timeout": "2h"})
+        );
+
+        // What the UI sends back.
+        let choices: InitChoices = serde_json::from_value(
+            json!({"agent": "codex", "preset": "open", "image": "base/go-1.25", "allow": ["GitHub.com"]}),
+        )
+        .unwrap();
+        let p = init_render(&dir, choices).unwrap();
+        assert_eq!(p.allow, ["github.com"]);
+        assert!(p.text.contains("preset: open"), "{}", p.text);
+        assert!(p.text.contains("image: base/go-1.25"), "{}", p.text);
+        let bad = InitChoices {
+            allow: Some(vec!["a b".into()]),
+            ..Default::default()
+        };
+        assert!(
+            init_render(&dir, bad)
+                .err()
+                .unwrap()
+                .contains("not a host name")
+        );
+    }
+
+    fn sample() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/nextjs-sample")
+    }
+
+    fn choices(v: serde_json::Value) -> InitChoices {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// agent.yaml deleted while the project is open: Start says so in a form
+    /// the UI can act on (it offers a new one), without asking the daemon.
+    #[test]
+    fn start_without_an_agent_yaml_is_not_an_error() {
+        let repo = sample().display().to_string();
+        let r = tauri::async_runtime::block_on(open_repo(repo, None, None)).unwrap();
+        assert_eq!(serde_json::to_value(r).unwrap(), json!({"kind": "noSpec"}));
+        // A missing folder still is.
+        assert!(
+            tauri::async_runtime::block_on(open_repo("/nonexistent/x".into(), None, None)).is_err()
+        );
+    }
+
+    #[test]
+    fn customize_edits_are_part_of_the_draft() {
+        let p = init_render(
+            &sample(),
+            choices(json!({"preset": "strict", "changes": [
+                {"path": ["runtime", "resources", "memory"], "value": "8Gi"},
+                {"path": ["runtime", "image"], "value": "ghcr.io/me/dev:1"},
+                {"path": ["network", "egress", "allow"], "value": ["github.com"]},
+            ]})),
+        )
+        .unwrap();
+        // The dialog shows what the file says, not what was chosen before.
+        assert_eq!(p.preset, "strict");
+        assert_eq!(p.image, "ghcr.io/me/dev:1");
+        assert_eq!(p.allow, ["github.com"]);
+        assert!(p.text.contains("    memory: 8Gi"), "{}", p.text);
+        assert!(p.text.contains("# Generated by `fortling init`"));
+        assert_eq!(
+            p.resolved.resolved.value["runtime"]["resources"]["memory"],
+            "8Gi"
+        );
+
+        // Sent back as the UI does, it renders the same file: what init_save
+        // compares.
+        let echoed = choices(serde_json::to_value(&p.choices).unwrap());
+        assert_eq!(init_render(&sample(), echoed).unwrap().text, p.text);
+    }
+
+    #[test]
+    fn customize_can_follow_the_preset_or_name_an_agent_outside_the_catalog() {
+        let p = init_render(
+            &sample(),
+            choices(json!({"image": "base/go-1.25", "changes": [
+                {"path": ["runtime", "image"], "value": null},
+                {"path": ["agent", "name"], "value": "custom"},
+            ]})),
+        )
+        .unwrap();
+        assert_eq!(p.image, "base/node-24");
+        assert_eq!(p.agent, "custom");
+        let echoed = choices(serde_json::to_value(&p.choices).unwrap());
+        assert_eq!(init_render(&sample(), echoed).unwrap().text, p.text);
+    }
+
+    #[test]
+    fn invalid_customize_edits_are_refused() {
+        let e = init_render(
+            &sample(),
+            choices(json!({"changes": [{"path": ["runtime", "isolation"], "value": "none"}]})),
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("isolation"), "{e}");
+    }
+
+    #[test]
+    fn settings_can_show_a_draft() {
+        let text = init_render(&sample(), InitChoices::default()).unwrap().text;
+        let v = settings_view(text.clone(), None).unwrap();
+        assert_eq!(v.text, text);
+        assert_eq!(v.file.unwrap()["runtime"]["image"], "base/node-24");
+        assert!(v.problem.is_none() && v.resolved.is_some());
+        let v = settings_view("version: 1\nbogus: 1\n".into(), None).unwrap();
+        assert!(v.file.is_none() && v.resolved.is_none());
+        assert!(v.problem.unwrap().contains("bogus"));
+    }
 
     // These shapes are what src/lib/backend.ts expects.
     #[test]

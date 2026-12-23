@@ -18,6 +18,7 @@
   import ApproveSheet from "./lib/ApproveSheet.svelte";
   import ConnectSheet from "./lib/ConnectSheet.svelte";
   import InitSheet from "./lib/InitSheet.svelte";
+  import { choose, customize, type InitChoices } from "./lib/initDraft";
   import Preview from "./lib/Preview.svelte";
   import Settings from "./lib/Settings.svelte";
   import Terminal from "./lib/Terminal.svelte";
@@ -47,6 +48,10 @@
   let connectInitial = $state("");
   // A repo without agent.yaml: the starter `fortling init` would write, for review.
   let init = $state<InitPreview | null>(null);
+  /** The draft is open in the settings form (Customize). */
+  let customizing = $state(false);
+  /** Start found no agent.yaml, though the project was open: declining keeps it open. */
+  let specGone = $state(false);
   let page = $state<"session" | "settings">("session");
   let drawer = $state<"activity" | "access">("activity");
   let projects = $state<Projects>({ reopen: false, recent: [] });
@@ -125,6 +130,8 @@
     approval = null;
     connecting = false;
     init = null;
+    customizing = false;
+    specGone = false;
     error = null;
     latest = null;
     installed = null;
@@ -247,6 +254,8 @@
     approval = null;
     connecting = false;
     init = null;
+    customizing = false;
+    specGone = false;
     if (session && sessionRepo !== repo) {
       session = null;
       notes = [];
@@ -263,8 +272,9 @@
         // Offer the starter agent.yaml; declining closes the project.
         view = null;
         auth = null;
+        profile = "";
         profiles = [];
-        init = await backend.initPreview(repo, null);
+        init = await backend.initPreview(repo, {});
         return;
       }
       view = await backend.resolveSpec(repo, profile || null);
@@ -287,10 +297,44 @@
     }
   }
 
-  async function chooseInitAgent(agent: string) {
+  // Render the draft with other choices; true if they could be used.
+  async function renderInit(choices: InitChoices): Promise<boolean> {
+    if (!init) return false;
+    const r = repo;
     loading = true;
+    error = null;
     try {
-      init = await backend.initPreview(repo, agent);
+      const next = await backend.initPreview(r, choices);
+      // Closed or switched to another project meanwhile.
+      if (!init || repo !== r) return false;
+      init = next;
+      return true;
+    } catch (err) {
+      error = String(err);
+      return false;
+    } finally {
+      loading = false;
+    }
+  }
+
+  // agent.yaml was deleted while the project was open: offer a new one.
+  async function offerSpec() {
+    loading = true;
+    error = null;
+    try {
+      const r = repo;
+      if ((await backend.repoCheck(r)).hasSpec) {
+        // Restored meanwhile.
+        if (repo === r) await openOnly();
+        return;
+      }
+      const next = await backend.initPreview(r, {});
+      if (repo !== r) return;
+      // The new file has none of the old one's profiles.
+      profile = "";
+      profiles = [];
+      specGone = true;
+      init = next;
     } catch (err) {
       error = String(err);
     } finally {
@@ -298,12 +342,18 @@
     }
   }
 
+  function declineInit() {
+    if (!specGone) return closeProject(false);
+    init = null;
+    error = null;
+  }
+
   async function createSpec() {
     if (!init) return;
     loading = true;
     error = null;
     try {
-      await backend.initSave(repo, init.agent, init.text);
+      await backend.initSave(repo, init.choices, init.text);
     } catch (err) {
       error = String(err);
       return;
@@ -323,6 +373,10 @@
       view = await backend.resolveSpec(repo, p).catch(() => null);
       if (!(await checkAuth())) return;
       const r = await backend.openRepo(repo, p, approve);
+      if (r.kind === "noSpec") {
+        await offerSpec();
+        return;
+      }
       if (r.kind === "needsApproval") {
         approval = { changes: r.changes, digest: r.digest };
         return;
@@ -434,6 +488,29 @@
 
   {#if !repo}
     <Welcome recent={projects.recent} onOpen={pick} onRecent={(r: RecentProject) => openPath(r.repo, r.profile ?? "")} />
+  {:else if init && customizing}
+    <Settings
+      {repo}
+      {name}
+      profile={null}
+      draft={{
+        text: init.text,
+        apply: async (changes) => {
+          if (!init) return;
+          if (!(await renderInit(customize(init.choices, changes)))) {
+            // Shown in the form, not also in the banner.
+            const why = error ?? "could not use these changes";
+            error = null;
+            throw new Error(why);
+          }
+          customizing = false;
+        },
+      }}
+      onBack={() => {
+        customizing = false;
+        error = null;
+      }}
+    />
   {:else if page === "settings" && view}
     <Settings
       {repo}
@@ -466,6 +543,9 @@
                 This project needs an agent.yaml before its agent can run.
               {/if}
             </p>
+            {#if specGone && !init && !loading}
+              <button class="btn" onclick={offerSpec}>Create agent.yaml…</button>
+            {/if}
           </div>
         {/if}
       </section>
@@ -508,16 +588,21 @@
   {/if}
 </div>
 
-{#if init}
+{#if init && !customizing}
   <InitSheet
     {init}
     {name}
     dir={home(dir || repo)}
     busy={loading}
-    onAgent={chooseInitAgent}
+    {error}
+    onChoose={(choice) => renderInit(choose(init!.choices, choice))}
+    onCustomize={() => (customizing = true)}
     onCreate={createSpec}
-    onDecline={() => closeProject(false)}
+    onDecline={declineInit}
+    declineLabel={specGone ? "Not now" : "Don't create"}
   />
+{:else if init}
+  <!-- Customize shows the draft in the page. -->
 {:else if connecting && auth}
   <ConnectSheet
     {auth}

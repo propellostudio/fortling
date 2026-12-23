@@ -54,10 +54,10 @@ and attributed to a `builtin` layer.
 
 ## D6. `fortling init` writes only repo-specific values
 
-The starter file pins the agent, image, CPU/memory, egress allow list, secret
-reference and preview mode. Fields the preset owns (isolation, egress default,
-timeout, mount, protected paths) are written as **comments** showing the preset's
-value. Otherwise switching to `preset: strict` would do nothing, because the file
+The starter file pins the agent, image, egress allow list and preview mode.
+Fields the preset owns (isolation, egress default, CPU/memory, timeout, mount,
+protected paths) are written as **comments** showing the preset's value (CPU and
+memory were pinned until D68). Otherwise switching to `preset: strict` would do nothing, because the file
 would pin `isolation: container` over it.
 
 Related guard: if the file or a profile sets `runtime.isolation: container` or
@@ -1077,3 +1077,55 @@ sign-in", and a link to Connect. It is not a form field: nothing in it is
 saved, since writing it would put the user's credential reference into the
 repo's agent.yaml. The view is read again when the sign-in changes; unsaved
 edits stay.
+
+## D68. A new agent.yaml: four choices, the rest in Settings
+
+The review sheet (D62) let the person pick only the agent; preset, image and
+hosts were whatever detection and the template said, and changing them meant
+creating the file first. The sheet now offers what is worth deciding before the
+file exists: agent, preset (each with what it allows, read from the preset
+itself), image (with the file that suggested it; any other image can be named)
+and allowed hosts, prefilled with the detected registries. A second full form
+was rejected: Settings already is one, generated from the schema.
+
+- The choices are inputs of the template (`init::Choices`), not edits made
+  afterwards, so the commented-out lines show the chosen preset's values.
+- The UI sends choices, never YAML. As before, the backend renders the file
+  again on Create and writes it only if it matches what was shown.
+- Being chosen here approves nothing: Start still asks about access beyond the
+  baseline.
+- `fortling init` takes the same choices as `--preset`, `--image` and
+  `--allow`. `--allow` adds to the detected registries; the sheet can also
+  remove them.
+- CPU and memory are no longer pinned. All presets have the same values today,
+  so nothing changes, but the preset now decides. Setting one field of a
+  commented-out `# resources: { ... }` in Settings replaces that line with a
+  block holding only that field.
+
+## D69. Customize edits the new agent.yaml in Settings before it is written
+
+The create dialog's Customize (D68) opens the draft in the Settings form. Its
+edits are the form's usual field changes, kept with the dialog's choices
+(`InitChoices.changes`); the backend applies them to the rendered template on
+every preview and again on Create, so the file written is still the one shown
+and YAML never comes from the UI.
+
+- The dialog shows what the resulting file says, not what was picked earlier.
+  Picking a value there drops Customize's edits of that field; picking another
+  agent drops all edits under `agent`, since command, version and env belong
+  to the agent.
+- There is no diff step: the dialog shows the whole file.
+
+## D70. Start without an agent.yaml offers a new one
+
+Deleting agent.yaml while its project was open made Start fail with "run
+`fortling init` there first". Start now answers that the file is missing
+(`OpenResult::NoSpec`) and the app shows the create dialog. "Not now" keeps the
+project open, with a button to reopen the dialog; when a folder is first opened,
+"Don't create" still closes it (D62). Creating the file does not start the
+agent: the person reads the result and clicks Start (D59).
+
+The dialog does not offer to add agent.yaml to `.gitignore`. The file is meant
+to be committed: it is the project's sandbox definition, it holds secret
+references rather than values, and what it grants needs approval on each
+machine.
