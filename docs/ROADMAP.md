@@ -9,11 +9,6 @@ Contributions to any of these are welcome; please open an issue first.
 - [ ] **Project URL.** The schema's `$id` (`https://fortling.dev/schema/agent.schema.json`)
       and the app identifier (`dev.fortling.app`) use a placeholder domain.
       Replace them with the project's URL once there is one.
-- [ ] **CI on GitHub.** Get `.github/workflows/ci.yml` green, including the Docker
-      job (it installs gVisor on the runner).
-- [ ] **Release tags:** add a GitHub tag ruleset for `v*` that lets only
-      maintainers create, move or delete them, since such a tag starts a release
-      build ([RELEASING.md](RELEASING.md)).
 - [ ] **Desktop app on macOS:** test every view by hand, Settings included; CI
       only builds the app and runs its unit tests.
 
