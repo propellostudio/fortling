@@ -1,7 +1,10 @@
 # Decisions
 
 One entry per significant choice. Newest last. Each says what we chose, why, and
-what would make us revisit it.
+what would make us revisit it. Entries are numbered D1, D2, ... and the code
+refers to them by number; M0 to M7 are the milestones in [MVP.md](MVP.md). An
+entry describes the design when it was made; if two disagree, the later one
+applies.
 
 ---
 
@@ -163,8 +166,8 @@ against a remote engine. Two reasons:
 
 The VM has no shared folders, no clipboard, no credentials and a key-only `agent`
 user. A clean clone serves as the reset point. The test scripts reach it over SSH
-with a dedicated key in the git-ignored `.dev/test-vm/`, copies the working tree there
-and runs `scripts/test-vm/run-tests.sh`. The M2 security tests and the gVisor tier
+with a dedicated key in the git-ignored `.dev/test-vm/`, copy the working tree there
+and run the suites. The M2 security tests and the gVisor tier
 must pass there before a milestone counts as done. CI runs the same suites on
 ephemeral GitHub runners. gVisor on macOS hosts degrades to `container` isolation
 with a clear warning (D25).
@@ -222,7 +225,8 @@ classified and drift repaired.
   Docker's init. Agents and commands run through `exec`, so the agent never owns
   PID 1.
 - **Scratch space:** `HOME=/home/agent` and `/tmp` are tmpfs (1 GiB each, mode
-  1777), so nothing outside `/workspace` persists or touches the host.
+  1777), so nothing outside `/workspace` persists or touches the host. (`HOME`
+  became a per-repo volume in D47.)
 - **Root filesystem:** writable (not read-only), so package managers keep working.
   Revisit for `strict`.
 
@@ -280,7 +284,7 @@ daemon **degrades to container isolation with a warning on macOS**, and
 Silently weakening a requested isolation tier on a platform that supports it would
 break "secure by default".
 
-## D26. Image catalog in M1
+## D26. Image catalog in M1 (superseded by D46)
 
 `base/node-24`, `base/python-3.13` and `base/go-1.25` map to the upstream
 `node:24-bookworm-slim`, `python:3.13-slim-bookworm` and `golang:1.25-bookworm`
@@ -430,7 +434,7 @@ The driver interface gains `NetworkSpec::Proxied { image, scratch_dir }`,
 `attach_network` stub: the proxy is attached at creation, so it is part of the
 sandbox's definition, not a later mutation.
 
-## D34. The proxy image is built locally and never pulled
+## D34. The proxy image is built locally and never pulled (build revised in D66)
 
 `fortling-proxy:<version>` is built from this repository by
 `scripts/build-images.sh`: Rust stage, then distroless `cc-debian12:nonroot`.
@@ -500,7 +504,7 @@ terminal:
 Copy and paste are user actions only. On macOS that is Cmd+C/Cmd+V through the
 Edit menu. On Linux it is Ctrl+Shift+C/V, because Ctrl+C belongs to the agent.
 
-## D39. `base/node-24`: a local image with the agent CLIs
+## D39. `base/node-24`: a local image with the agent CLIs (superseded by D46)
 
 `images/node-24` is `node:24-bookworm-slim` plus git, ripgrep, curl and the
 common agent CLIs (Claude Code, Codex, Gemini CLI, OpenCode), installed globally
@@ -515,7 +519,7 @@ image fails `fortling up` with the build command.
   `base/python-3.13` and `base/go-1.25` with the CLIs, come with M5's catalog.
 - **Size:** about 2 GB.
 
-## D40. Claude subscription login first
+## D40. Claude subscription login first (where it is configured: D49)
 
 `fortling init` now writes `CLAUDE_CODE_OAUTH_TOKEN` from
 `keychain://fortling/claude-oauth-token`, bound to `api.anthropic.com`. The token
@@ -539,8 +543,6 @@ that a resize made meanwhile is never undone. The Docker CLI does the same.
 
 ## M3 known limits
 
-- `HOME` is a tmpfs, so Claude Code's first-run screens (theme, trusting the
-  folder) come back for each new sandbox. M5's caches will persist agent state.
 - The replay is raw output. A full-screen agent redraws on its next update or
   resize, so a reattach can briefly show stale frames.
 
@@ -640,6 +642,7 @@ only), so a page that fails to start is no longer a silent blank window.
   be configured for the preview URL.
 - Only the Docker driver implements `connect_port`.
 
+## M5 decisions
 
 ## D46. Base images hold toolchains; agent CLIs are per-agent, per-version layers
 
@@ -706,6 +709,8 @@ these changes as neutral: they do not widen access.
 - `fortling agents --latest` and the app's update hint ask npm through a container
   on the Docker host, so they need network there.
 
+## M5.5 decisions
+
 ## D49. The agent's own credential is per user, layered after the repo
 
 Until M5.5 every repo's `agent.yaml` named the agent's credential (e.g.
@@ -752,12 +757,14 @@ field for the result. `fortling auth connect` does the same in the CLI.
 - Repos with their own entry for the agent's credential keep managing it
   themselves; the app does not offer to migrate them.
 
+## M5.6 decisions
+
 ## D51. The agent catalog is one data file, signed, updated apart from fortling
 
 Until M5.6 what fortling knew about each agent was compiled into three places:
 `fortling init` (command, env), the CLI layers (npm package, binary) and sign-in
 (credentials, keychain items, hosts). Adding an agent or changing a host meant
-an fortling release. Now one entry per agent in `catalog/agents.json` holds all
+a fortling release. Now one entry per agent in `catalog/agents.json` holds all
 of it (`crates/catalog`, docs/CATALOG.md), and every user of it (init, images,
 sign-in, the app) reads the effective catalog:
 
@@ -835,6 +842,8 @@ rebuild their agent layer once after upgrading.
   catalog view or update button; that is the CLI's.
 - Every catalog agent is installed from npm.
 
+## M6 decisions
+
 ## D54. One session log, with its sources labelled by how far to trust them
 
 M2 logged only the proxy's events. M6 adds commands and file changes to the
@@ -898,6 +907,8 @@ written only if it still reads what the diff was made from (temp file + rename,
 same mode). The new host then applies through the usual path: the edit widens
 access, so `up` (the app's Start) asks for approval before the proxy allows it.
 
+## M7 decisions
+
 ## D57. Settings form: generated from the schema, written as line edits, checked by re-parsing
 
 M7's form is built at run time from `schema/agent.schema.json`
@@ -926,6 +937,8 @@ Not used: a comment-preserving YAML library. It would be a new dependency
 on the path that writes the security spec; the line editor covers what
 `fortling init` writes and common hand-written styles, and the refuse-if-unsure
 check covers the rest. Revisit if people hit the refusal often.
+
+## After the MVP
 
 ## D58. Sign-in status checks that a keychain item exists; it never reads it
 

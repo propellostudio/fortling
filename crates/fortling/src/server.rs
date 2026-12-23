@@ -401,7 +401,7 @@ pub async fn bind(socket: &Path) -> Result<UnixListener> {
     if socket.exists() {
         if tokio::net::UnixStream::connect(socket).await.is_ok() {
             bail!(
-                "an fortling daemon is already listening on {}",
+                "a fortling daemon is already listening on {}",
                 socket.display()
             );
         }

@@ -1,8 +1,8 @@
 # Roadmap
 
-What's left: project setup, release engineering, then product work. Known limits of what's built are in
-[DECISIONS.md](DECISIONS.md), under each milestone; the items below come from
-those lists and from trying the MVP.
+What's left: project setup, release engineering, then product work. Known limits
+of what's built are in [DECISIONS.md](DECISIONS.md), under each milestone.
+Contributions to any of these are welcome; please open an issue first.
 
 ## Project setup
 
@@ -13,7 +13,8 @@ those lists and from trying the MVP.
       job (it installs gVisor on the runner).
 - [ ] **Security reporting.** Turn on GitHub's private vulnerability reporting
       (the README points to it), or add a `SECURITY.md` with a contact address.
-- [ ] **Run through the desktop app on macOS**, Settings tab included.
+- [ ] **Desktop app on macOS:** test every view by hand, Settings included; CI
+      only builds the app and runs its unit tests.
 
 ## Release engineering
 

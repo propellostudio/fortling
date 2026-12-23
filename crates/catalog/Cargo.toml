@@ -1,6 +1,6 @@
 [package]
 name = "fortling-catalog"
-description = "The agent catalog: what fortling knows about each agent CLI, signed and updatable without an fortling release"
+description = "The agent catalog: what fortling knows about each agent CLI, signed and updatable without a fortling release"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -289,7 +289,7 @@ async fn handle(
     let Some((session, port)) = parse_host(&host, preview_port) else {
         return text(
             StatusCode::NOT_FOUND,
-            "Not an fortling preview. Previews are at http://<session>-<port>.localhost:<port>/\n",
+            "Not a fortling preview. Previews are at http://<session>-<port>.localhost:<port>/\n",
         );
     };
     let (driver, rewrite) = match d.preview_target(&session, port).await {

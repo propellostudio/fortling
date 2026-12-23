@@ -1,10 +1,8 @@
 # Architecture
 
-> Status: **M3**. The spec, driver interface, fake and Docker drivers, policy diff,
-> daemon (socket API, reconcile, approvals, watcher, timeouts), CLI, egress proxy,
-> secret broker, agent terminal, base/node-24 image and the desktop app's
-> terminal exist. Everything marked *(planned)* is designed here but not
-> built yet.
+How fortling is built today. Codes like M2 are the milestones in
+[MVP.md](MVP.md); codes like D29 are entries in [DECISIONS.md](DECISIONS.md).
+What's next is in [ROADMAP.md](ROADMAP.md).
 
 ## Principles in one paragraph
 
@@ -40,7 +38,7 @@ crates/
                              response scrubbing, control protocol (lib + binary)
   relay/                     fortling-relay: static, dependency-free stdin/stdout ⇄
                              sandbox-loopback TCP pipe, copied into sandboxes (D42)
-  fortling/                    The binary + library:
+  fortling/                  The binary + library:
     src/sandbox.rs           resolved spec → SandboxSpec (mount safety, isolation, network plan)
     src/egress.rs            session CA + trust bundle, placeholders, proxy config,
                              control connection, session log
@@ -63,14 +61,16 @@ app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/Terminal.svelte    xterm.js agent terminal (untrusted output; D38)
   src/lib/Preview.svelte     preview pane: tabs per port, the box the preview webview covers
   src/lib/Activity.svelte    activity drawer: the session log, filters, "allow this host"
-  src/lib/Settings.svelte    settings drawer: agent.yaml form per scope (base / profile), diff, save
+  src/lib/Settings.svelte    settings view: agent.yaml form per scope (base / profile), diff, save
   src/lib/settingsForm.ts    the form's model: fields from the JSON Schema, text ⇄ values, changes
   tests/settingsForm.test.ts its tests (`npm test`, node --test)
   src-tauri/                 Tauri backend: a daemon client over the Unix socket;
                              commands allowlisted in build.rs + capabilities (D37)
     src/preview.rs           the IPC-less preview child webview (D44)
 images/proxy/Dockerfile      The helper image: static proxy + relay on `scratch` (never pulled; D34, D66)
-images/node-24/Dockerfile    base/node-24 with the agent CLIs (built locally; D39)
+images/{node-24,python-3.13,go-1.25}/
+                             The base images: toolchains only; the daemon builds them
+                             and adds each agent's CLI as a layer (D46)
 testdata/                    Fixture repos (nextjs-sample, ...); preview-ipc-probe/
                              (the M4 manual security check)
 docs/                        MVP (principles, milestones), ROADMAP, DECISIONS, this file
@@ -81,7 +81,7 @@ runtime library. Only `fortling` wires `driver-docker` into the registry. The pr
 crate knows nothing about runtimes either: the driver only starts it and carries
 its stdin/stdout.
 
-## Egress and secrets (built, M2)
+## Egress and secrets
 
 ```
  sandbox (placeholders only)          proxy (fortling-proxy)                      internet
@@ -101,7 +101,7 @@ its stdin/stdout.
 Decisions: D29 (topology), D30 (secrets), D31 (CA), D32 (crypto), D33 (control
 and log), D34 (image).
 
-## Agent terminal (built, M3)
+## Agent terminal
 
 ```
  xterm.js ─Channel/commands─▶ Tauri backend ─┐
@@ -116,7 +116,7 @@ and log), D34 (image).
 The agent starts on first attach and outlives every window. It stays exited
 until someone restarts it (D36).
 
-## Previews (built, M4)
+## Previews
 
 ```
  preview webview (child of main window, label "preview", incognito, no capability)
@@ -137,7 +137,7 @@ The pane in the main UI is an empty box; the host lays the preview webview over
 it and moves it when the layout changes. "Open in browser" hands the validated
 URL to the system browser, which reaches the same server (D42–D44).
 
-## Images, agent CLIs and caches (built, M5)
+## Images, agent CLIs and caches
 
 ```
  agent.yaml runtime.image: base/node-24        agent: { name: claude-code, version?: 2.1.4 }
@@ -156,7 +156,7 @@ layer for the bases in use and records the version as the default. Sessions
 switch at their next `up`. The session status carries `agent_version`, so the
 app can offer "Update to X" and "Restart agent to use X" (D46–D48).
 
-## Agent sign-in (built, M5.5)
+## Agent sign-in
 
 ```
  <state>/settings.json  { "auth": { "claude-code": "subscription" } }     (per user)
@@ -173,7 +173,7 @@ app can offer "Update to X" and "Restart agent to use X" (D46–D48).
 The proxy swaps the placeholder for the real value only on requests to
 `api.anthropic.com`, as for any secret (D49, D50).
 
-## Agent catalog (built, M5.6)
+## Agent catalog
 
 ```
  catalog/agents.json (compiled in, trusted)
@@ -190,7 +190,7 @@ layer), `egress` (start-up hosts, no credential), `credentials[]` (`id`,
 catalog is held until the user approves it for that keychain item: the secret
 is bound to approved hosts only, and `up` asks (D51–D53, docs/CATALOG.md).
 
-## Session log and activity drawer (built, M6)
+## Session log and activity drawer
 
 ```
  proxy events (dns/tls/http, secret names) ──────────────┐ source egress
@@ -210,7 +210,7 @@ is bound to approved hosts only, and `up` asks (D51–D53, docs/CATALOG.md).
 
 (D54–D56.)
 
-## The spec pipeline (built)
+## The spec pipeline
 
 ```
 agent.yaml text
@@ -221,10 +221,10 @@ agent.yaml text
 ```
 
 `Resolved.origins` maps a JSON Pointer to a `FieldOrigin { layer, op, history }`
-for every leaf, list and list element. `fortling resolve` and the app's bottom
-panel render it.
+for every leaf, list and list element. `fortling resolve` and the app's Settings
+view render it.
 
-## Daemon API (built)
+## Daemon API
 
 HTTP/JSON and WebSocket on the Unix socket (0600, in a directory owned by the
 user and not writable by others). See `crates/api/src/lib.rs` for the routes
@@ -232,7 +232,7 @@ and the exec protocol. `POST /v1/up` returns 409 with the list of changes and a
 digest when the spec widens access. The client shows the changes, asks, and
 resends the request with the digest (D19).
 
-## Reconcile (built)
+## Reconcile
 
 ```
 fortling up / file watcher ──▶ resolve spec ──▶ policy::diff(applied, new)
@@ -271,11 +271,11 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
   (driver). CPU and memory are updated in place. Image, isolation, mount and
   network changes recreate the sandbox. The daemon enforces the timeout. Changes
   that widen access wait for approval (D11).
-- **Egress (built):** the sandbox only reaches the sidecar. The sidecar decrypts
+- **Egress:** the sandbox only reaches the sidecar. The sidecar decrypts
   TLS (using a per-sandbox CA) only for hosts that have a secret bound to them,
   and tunnels other allowed hosts after checking SNI. It logs every request. Real
   secret values reach it from the daemon over its stdin, held in memory only.
-- **Preview (built):** listening ports are read from `/proc/net/tcp*` through the
+- **Preview:** listening ports are read from `/proc/net/tcp*` through the
   driver. Each browser connection becomes one `docker exec` of the in-sandbox
   relay (sandboxes publish no ports, and many have no network at all; D42). The
   daemon routes `<session>-<port>.localhost:7770` by Host, including WebSocket

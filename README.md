@@ -111,7 +111,7 @@ There are no release builds yet, so build from source:
 ```sh
 git clone <this repo> fortling && cd fortling
 cargo build                          # target/debug/fortling
-target/debug/fortling daemon &         # keep it running
+target/debug/fortling daemon &       # keep it running
 
 # Sign in once (per user, not per repo). The token goes to your keychain.
 claude setup-token                   # on the host, with a Claude subscription
@@ -153,7 +153,7 @@ fortling catalog                                    # the agents fortling knows
   rule and offer "Allow this host"), and which secrets were used where.
 - **Settings:** a form for `agent.yaml`, generated from the schema. Each field
   shows which layer set it. Saving shows the diff and keeps your comments.
-- **Resolved spec:** the final values and where each came from.
+- **Access:** what the sandbox may reach and use, in plain words.
 
 ## Known limitations
 
@@ -170,7 +170,7 @@ fortling catalog                                    # the agents fortling knows
 - Base images are pinned by tag, not digest.
 - Not built: cloud sandboxes, a team console, Windows, microVM isolation.
 
-Each milestone's full list is in [docs/DECISIONS.md](docs/DECISIONS.md), and
+The full list, by milestone, is in [docs/DECISIONS.md](docs/DECISIONS.md), and
 what's planned next in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
@@ -178,10 +178,14 @@ what's planned next in [docs/ROADMAP.md](docs/ROADMAP.md).
 Contributions are welcome. For anything large, open an issue first so we can
 agree on the approach.
 
+Comments and docs use two kinds of reference: M0 to M7 are the milestones in
+[docs/MVP.md](docs/MVP.md), and D1, D2, ... are entries in
+[docs/DECISIONS.md](docs/DECISIONS.md).
+
 ### Layout
 
 ```
-crates/fortling         daemon + CLI (one binary): sessions, images, previews, activity log
+crates/fortling       daemon + CLI (one binary): sessions, images, previews, activity log
 crates/spec           agent.yaml: parse, validate, merge with provenance, comment-keeping edits
 crates/proxy          the egress proxy (DNS, TLS, HTTP; secret substitution)
 crates/driver*        the sandbox driver interface, the Docker driver, a fake for tests
@@ -190,7 +194,7 @@ crates/secrets        keychain:// and env:// references
 crates/catalog        the agent catalog (catalog/agents.json) and its signatures
 app/                  desktop app: Tauri 2 + Svelte 5
 schema/               agent.schema.json
-images/               base images (node, python, go) and the proxy image
+images/               base images (node, python, go) and the helper image (proxy, relay)
 ```
 
 ### Build and test

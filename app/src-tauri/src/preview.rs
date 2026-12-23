@@ -49,7 +49,7 @@ pub fn parse(url: &str, preview_port: u16) -> Result<Url, String> {
     if is_preview_url(&u, preview_port) {
         Ok(u)
     } else {
-        Err(format!("{url} is not an fortling preview URL"))
+        Err(format!("{url} is not a fortling preview URL"))
     }
 }
 

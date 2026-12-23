@@ -1,6 +1,6 @@
 //! Policy evaluation shared by the daemon, CLI and app.
 //!
-//! M1: classify the difference between two resolved specs as widening,
+//! Classifies the difference between two resolved specs as widening,
 //! tightening or neutral. Widening changes need a person's approval before the
 //! daemon applies them (DECISIONS D11), whoever edited the file. Tightening and
 //! neutral changes apply directly.

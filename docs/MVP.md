@@ -23,7 +23,7 @@ Where the build departed from it, [DECISIONS.md](DECISIONS.md) says why.
 The stack the MVP was planned with. It was built this way; [DECISIONS.md](DECISIONS.md) records the details and the few changes.
 
 - Language: Rust everywhere on the backend, as one Cargo workspace. Shared crates for the spec (parse, validate, merge), the driver interface, and policy evaluation, used by the daemon, the CLI and the Tauri backend alike.
-- Daemon + CLI: one binary, `fortling`. `fortling daemon` runs the daemon; the CLI subcommands talk to it over a local Unix socket (HTTP/JSON + WebSocket). Suggested crates: `tokio`, `axum`, `hyper` + `rustls` (egress proxy), `bollard` (Docker API), `portable-pty`, `notify`, `serde`, `jsonschema`, `clap`.
+- Daemon + CLI: one binary, `fortling`. `fortling daemon` runs the daemon; the CLI subcommands talk to it over a local Unix socket (HTTP/JSON + WebSocket). Main crates: `tokio`, `axum`, `hyper` + `rustls` (egress proxy), `bollard` (Docker API), `portable-pty`, `notify`, `serde`, `jsonschema`, `clap`.
 - Desktop app: Tauri 2 with Svelte 5 + TypeScript in the webview, xterm.js for the terminal. No React. Keep frontend dependencies minimal; the same UI code should later serve a web console.
 - First runtime driver: Docker Engine API (containers), with optional gVisor (`runsc`) as a stronger isolation tier when installed.
 - Config: YAML parsed against a published JSON Schema (`schema/agent.schema.json`). Writes from the UI keep comments and ordering, through targeted text edits that are checked by re-parsing (D56, D57).
@@ -64,7 +64,7 @@ profiles:
 preset: standard               # strict | standard | open, applied before this file
 ```
 
-Merge order: preset, then the base file, then the selected profile. Expose a resolved view that shows, for every field, which layer set it.
+Merge order: preset, then the base file, then the selected profile. A resolved view shows, for every field, which layer set it.
 
 ## Driver interface
 
@@ -103,7 +103,7 @@ All milestones are built. Each check is an automated test where it can be (the D
 - Check: in a repo initialized with `fortling init` (no `secrets` section), after Connect with a subscription token, Start launches Claude Code signed in, and `env` in the sandbox shows only a placeholder. Switching the setting to API key changes the injected secret at the next `up`. A repo's `agent.yaml` cannot send the user's credential to any host other than the agent's API host without the approval prompt.
 
 **M5.6: Agent catalog as data.** What fortling knows about each agent moves out of the code into one catalog file, so a new agent, a new sign-in method or a changed host needs no fortling release.
-- Today these definitions are hard-coded in three places: `fortling init` (command, env), the agent CLI layers (npm package, binary), and sign-in (credentials, keychain items, hosts). One catalog entry per agent replaces all three, with the same fields.
+- Before this milestone these definitions were hard-coded in three places: `fortling init` (command, env), the agent CLI layers (npm package, binary), and sign-in (credentials, keychain items, hosts). One catalog entry per agent replaced all three, with the same fields.
 - fortling ships a default catalog and can update it separately from fortling releases, like agent CLI versions in M5. Updates are signed or pinned by hash; an unsigned or tampered catalog is refused and the last good one is kept.
 - A local catalog file in fortling's state directory can override an agent or add one.
 - The catalog decides where a user's credential may be sent, so a catalog change that adds a host to a credential is shown and needs the user's approval before it applies (in the app, and in the CLI's `fortling up` prompt). Hosts an agent only needs to start, without the credential, apply like any other egress change from the user layer.

@@ -541,7 +541,7 @@ impl Daemon {
     }
 
     /// Move commands noted inside running sandboxes into their logs. Only
-    /// sandboxes on an fortling agent layer have the hook (`activity::BASH_HOOK`).
+    /// sandboxes on a fortling agent layer have the hook (`activity::BASH_HOOK`).
     pub async fn collect_activity(&self) {
         let targets: Vec<(String, String)> = {
             let sessions = self.sessions.lock().await;

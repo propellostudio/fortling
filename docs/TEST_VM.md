@@ -1,5 +1,8 @@
 # The test VM
 
+For contributors on macOS. On Linux with Docker you can run the suites directly
+(see the README), and CI runs them on pull requests and `main`.
+
 Docker- and gVisor-backed tests, including the release-blocking security tests
 from M2 onward, run in a dedicated **UTM** Linux VM. The scripts in `scripts/test-vm/` reach it
 over SSH with a dedicated key, copy the working tree there, and run `cargo test`. The tests
@@ -66,7 +69,7 @@ TEST_VM=agent@<vm-address> scripts/test-vm/run-tests.sh
 ```
 
 This copies the working tree to the VM (excluding `target/`, `.git`, `.dev/` and
-`node_modules`) and runs `cargo test -p fortling --test lifecycle` with
+`node_modules`) and runs the Docker and gVisor suites (listed in the script) with
 `FORTLING_REQUIRE_DOCKER=1` and `FORTLING_REQUIRE_GVISOR=1`. A missing engine or a
 missing `runsc` fails the run rather than skipping. Pass other `cargo test`
 arguments to run something else.

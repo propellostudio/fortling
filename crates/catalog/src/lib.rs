@@ -1,7 +1,7 @@
 //! The agent catalog (M5.6): what fortling knows about each agent CLI, as data.
 //!
-//! One entry per agent holds everything that used to be compiled in three
-//! places: what `fortling init` writes (`command`, `env`), how the CLI layer is
+//! One entry per agent holds everything fortling needs: what `fortling init`
+//! writes (`command`, `env`), how the CLI layer is
 //! installed (`npm`, `bin`), and how the agent signs in (`credentials`, each
 //! with the only `hosts` its value is ever sent to) plus the hosts it needs to
 //! start without the credential (`egress`).
