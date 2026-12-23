@@ -11,8 +11,6 @@ Contributions to any of these are welcome; please open an issue first.
       Replace them with the project's URL once there is one.
 - [ ] **CI on GitHub.** Get `.github/workflows/ci.yml` green, including the Docker
       job (it installs gVisor on the runner).
-- [ ] **Security reporting.** Turn on GitHub's private vulnerability reporting
-      (the README points to it), or add a `SECURITY.md` with a contact address.
 - [ ] **Release tags:** add a GitHub tag ruleset for `v*` that lets only
       maintainers create, move or delete them, since such a tag starts a release
       build ([RELEASING.md](RELEASING.md)).
