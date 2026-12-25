@@ -59,6 +59,10 @@ pub struct Bounds {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// `window.innerHeight` of the main webview, to find where its page
+    /// starts in the window.
+    #[serde(rename = "viewportHeight")]
+    pub viewport_height: f64,
 }
 
 impl Bounds {
@@ -68,14 +72,42 @@ impl Bounds {
             y: self.y.max(0.0),
             width: self.width.max(1.0),
             height: self.height.max(1.0),
+            ..self
         }
     }
+
+    /// From the main page's coordinates to the window's. `window_height` is
+    /// the window's content height in logical pixels. On macOS that area runs
+    /// under the title bar while the page starts below it, so a child webview
+    /// placed at page coordinates would sit too high, over the controls.
+    fn in_window(self, window_height: f64) -> Self {
+        Self {
+            y: self.y + (window_height - self.viewport_height).max(0.0),
+            ..self
+        }
+    }
+}
+
+/// `bounds` as the preview webview must be placed. Only macOS needs the title
+/// bar offset: elsewhere the difference in heights can be a menu bar, which
+/// child webviews are already placed below.
+fn resolve(app: &AppHandle, bounds: Bounds) -> Result<Bounds, String> {
+    let b = bounds.clamped();
+    if !cfg!(target_os = "macos") {
+        return Ok(b);
+    }
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| "the main window is gone".to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    Ok(b.in_window(size.to_logical::<f64>(scale).height))
 }
 
 /// Show `url` in the preview webview at `bounds` (CSS pixels of the main
 /// webview, which fills the window), creating it on first use.
 pub fn show(app: &AppHandle, url: Url, preview_port: u16, bounds: Bounds) -> Result<(), String> {
-    let b = bounds.clamped();
+    let b = resolve(app, bounds)?;
     if let Some(w) = app.get_webview(LABEL) {
         let same = w.url().map(|u| u == url).unwrap_or(false);
         if !same {
@@ -111,7 +143,7 @@ fn place(w: &tauri::Webview, b: Bounds) -> Result<(), String> {
 
 pub fn set_bounds(app: &AppHandle, bounds: Bounds) -> Result<(), String> {
     match app.get_webview(LABEL) {
-        Some(w) => place(&w, bounds.clamped()),
+        Some(w) => place(&w, resolve(app, bounds)?),
         None => Ok(()),
     }
 }
@@ -154,6 +186,21 @@ pub fn open_external(url: &Url) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_move_below_the_title_bar() {
+        let b = Bounds {
+            x: 600.0,
+            y: 101.0,
+            width: 500.0,
+            height: 400.0,
+            viewport_height: 772.0,
+        };
+        assert_eq!(b.in_window(800.0).y, 129.0);
+        // Full screen, or no inset: unchanged. Never moved up.
+        assert_eq!(b.in_window(772.0).y, 101.0);
+        assert_eq!(b.in_window(700.0).y, 101.0);
+    }
 
     #[test]
     fn only_preview_urls_pass() {
