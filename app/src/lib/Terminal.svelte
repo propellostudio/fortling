@@ -7,6 +7,7 @@
   import { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
   import { backend, type TermEvent } from "./backend";
+  import { isShiftEnter, NEWLINE } from "./keys";
 
   let { session }: { session: string } = $props();
 
@@ -134,6 +135,13 @@
     // macOS: Cmd+C / Cmd+V go through the Edit menu, which xterm handles.
     // Elsewhere Ctrl+C belongs to the agent, so copy/paste is Ctrl+Shift+C / V.
     term.attachCustomKeyEventHandler((ev) => {
+      if (isShiftEnter(ev)) {
+        // Every event type is refused, or xterm sends CR from the keypress.
+        ev.preventDefault();
+        if (ev.type === "keydown" && running) send(encoder.encode(NEWLINE));
+        else if (ev.type === "keydown") restart();
+        return false;
+      }
       if (isMac || ev.type !== "keydown" || !ev.ctrlKey || !ev.shiftKey) return true;
       if (ev.code === "KeyC") {
         copySelection();
