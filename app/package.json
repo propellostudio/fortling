@@ -9,7 +9,7 @@
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "tauri": "tauri",
-    "test": "node --experimental-strip-types --test tests/settingsForm.test.ts tests/access.test.ts tests/initDraft.test.ts tests/commands.test.ts"
+    "test": "node --experimental-strip-types --test tests/settingsForm.test.ts tests/access.test.ts tests/initDraft.test.ts tests/commands.test.ts tests/pending.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

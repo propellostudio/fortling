@@ -967,6 +967,12 @@ the next Start, which asks for approval if it widens access. Reason: a person
 should be able to look at, and change, what a repo asks for before anything of
 theirs is used for it.
 
+Changed: while the sandbox is **running**, saving from the app runs `up` again,
+so nobody has to Stop and Start. The person has already started it, the save is
+their action, and widening still waits for approval. For edits made outside the
+app, the daemon applies what it safely can, and the app shows a button for the
+rest (approval, or a restart of the agent).
+
 ## D60. Only Start reads the keychain; background work reuses that value or waits
 
 A restarted daemon used to reconnect each running session on its own: the

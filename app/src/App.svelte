@@ -20,6 +20,7 @@
   import ConnectSheet from "./lib/ConnectSheet.svelte";
   import InitSheet from "./lib/InitSheet.svelte";
   import { choose, customize, type InitChoices } from "./lib/initDraft";
+  import { pendingNotice } from "./lib/pending";
   import Preview from "./lib/Preview.svelte";
   import Settings from "./lib/Settings.svelte";
   import Terminal from "./lib/Terminal.svelte";
@@ -63,6 +64,7 @@
   let restarted = $state(false);
 
   let running = $derived(session?.phase === "running");
+  let pending = $derived(running && session ? pendingNotice(session) : null);
   let sheetOpen = $derived(!!init || (connecting && !!auth) || !!approval);
   let name = $derived(nameOf(dir || repo));
   let agentLabel = $derived(auth?.label ?? (view ? valueAt("/agent/name") : "The agent"));
@@ -94,7 +96,12 @@
       .catch(() => {});
     restore();
     checkDaemon();
-    return () => offs.forEach((u) => u());
+    // The daemon watches agent.yaml: show what it could not apply by itself.
+    const poll = setInterval(refreshPending, 2000);
+    return () => {
+      clearInterval(poll);
+      offs.forEach((u) => u());
+    };
   });
 
   // Starts the daemon if it isn't running, and notices one from before an update.
@@ -174,10 +181,24 @@
       .catch(() => {});
   }
 
-  // After agent.yaml is saved (Settings, "Allow this host"): show the new
-  // resolved spec. A running session picks the change up at the next Start,
-  // which asks for approval if it widens access; nothing restarts by itself.
+  async function refreshPending() {
+    const id = session?.id;
+    if (!id || !running || loading) return;
+    const s = (await backend.sessionsList().catch(() => [])).find((x) => x.id === id);
+    if (s && session?.id === id && !loading) {
+      session = { ...session, pending: s.pending, last_error: s.last_error };
+    }
+  }
+
+  // After agent.yaml is saved (Settings, "Allow this host"): apply it to a
+  // running session, asking for approval if it widens access. Otherwise only
+  // show the new resolved spec: nothing runs until Start (D59).
   async function afterSaved() {
+    if (running && !loading) {
+      await loadProfiles();
+      await start(null);
+      return;
+    }
     view = await backend.resolveSpec(repo, profile || null).catch(() => null);
     await loadProfiles();
     if (session) notes = [...notes.filter((n) => !n.startsWith("agent.yaml saved")), "agent.yaml saved: click Start to apply"];
@@ -509,7 +530,7 @@
     {/if}
   </header>
 
-  {#if error || notes.length || outdated}
+  {#if error || notes.length || outdated || pending}
     <div class="banner" role="status">
       {#if outdated && restarted}
         <p class="note">Quit and reopen fortling to finish updating to {outdated.daemon}.</p>
@@ -521,6 +542,14 @@
         </p>
       {/if}
       {#if error}<p class="error">{error}</p>{/if}
+      {#if pending}
+        <p class="note">
+          {pending.text}
+          {#if pending.action}
+            <button class="linkbtn" onclick={() => start(null)} disabled={loading || sheetOpen}>{pending.action}</button>
+          {/if}
+        </p>
+      {/if}
       {#each notes as n}<p class="note">{n}</p>{/each}
     </div>
   {/if}
