@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The main window: a header with the
+  // A window, showing one project (File › New Window for another): a header with the
   // project switcher and Start/Stop, the agent terminal and the preview side by
   // side, and a drawer with Activity and Access. Settings is a full view.
   // Connect, approval and the new-agent.yaml review are sheets over the window.
@@ -55,7 +55,7 @@
   let specGone = $state(false);
   let page = $state<"session" | "settings">("session");
   let drawer = $state<"activity" | "access">("activity");
-  let projects = $state<Projects>({ reopen: false, recent: [] });
+  let projects = $state<Projects>({ recent: [] });
   let switcher = $state(false);
 
   /** Set while the running daemon is another version than the app (after an update). */
@@ -94,6 +94,13 @@
       .catch(() => {});
     restore();
     checkDaemon();
+    // Other windows open projects and restart the daemon too.
+    const refocused = () => {
+      loadProjects();
+      if (outdated) checkDaemon();
+    };
+    window.addEventListener("focus", refocused);
+    offs.push(() => window.removeEventListener("focus", refocused));
     return () => offs.forEach((u) => u());
   });
 
@@ -121,17 +128,21 @@
     }
   }
 
-  // At launch, reopen the last project that opened with an agent.yaml, unless
-  // it was closed. Only opened: nothing runs until Start (D59).
-  async function restore() {
+  async function loadProjects() {
     projects = await backend.projects().catch(() => projects);
-    const last = projects.recent[0];
-    if (!projects.reopen || !last || repo) return;
+  }
+
+  // At launch, reopen the project this window had, unless it was closed.
+  // Only opened: nothing runs until Start (D59).
+  async function restore() {
+    await loadProjects();
+    const last = await backend.projectRestore().catch(() => null);
+    if (!last || repo) return;
     const c = await backend.repoCheck(last.repo).catch(() => null);
     if (!c?.hasSpec) {
       // Moved, deleted, or its agent.yaml is gone: start empty, and forget it.
       await backend.projectClosed(last.repo).catch(() => {});
-      projects = await backend.projects().catch(() => projects);
+      await loadProjects();
       return;
     }
     await openPath(last.repo, last.profile ?? "");
@@ -139,6 +150,7 @@
 
   async function openPath(path: string, p: string) {
     switcher = false;
+    if (!(await backend.projectShow(path).catch(() => true))) return;
     repo = path;
     profile = p;
     page = "session";
@@ -167,11 +179,9 @@
     installed = null;
     switcher = false;
     page = "session";
+    backend.projectShow(null).catch(() => {});
     if (forget) backend.projectClosed(null).catch(() => {});
-    backend
-      .projects()
-      .then((p) => (projects = p))
-      .catch(() => {});
+    loadProjects();
   }
 
   // After agent.yaml is saved (Settings, "Allow this host"): show the new

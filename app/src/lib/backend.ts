@@ -4,7 +4,6 @@
 import type { PresetChoice } from "./access";
 import type { InitChoices } from "./initDraft";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
@@ -152,7 +151,7 @@ export interface AllowPreview {
   diff: DiffLine[];
 }
 
-/** CSS pixels in the main webview. */
+/** CSS pixels in the window's UI webview. */
 export interface Bounds {
   x: number;
   y: number;
@@ -193,9 +192,8 @@ export interface RecentProject {
   profile: string | null;
 }
 
-/** Recently opened projects, newest first; `reopen`: open the newest at launch. */
+/** Recently opened projects, newest first. */
 export interface Projects {
-  reopen: boolean;
   recent: RecentProject[];
 }
 
@@ -214,15 +212,19 @@ export interface Backend {
   /** Write that agent.yaml, if it is still what `text` shows and none exists yet. */
   initSave(repo: string, choices: InitChoices, text: string): Promise<void>;
   projects(): Promise<Projects>;
-  /** A project opened with a valid agent.yaml: newest recent, reopened at launch. */
+  /** The project this window had open when the app last ran. */
+  projectRestore(): Promise<RecentProject | null>;
+  /** This window is about to show `repo` (null: nothing). False if another window shows it: that one comes to the front. */
+  projectShow(repo: string | null): Promise<boolean>;
+  /** A project opened in this window with a valid agent.yaml: newest recent, reopened at launch. */
   projectOpened(repo: string, profile: string | null): Promise<void>;
-  /** The project was closed: start empty next launch; `forget` drops it from the recent list. */
+  /** This window's project was closed: don't reopen it at launch; `forget` drops it from the recent list. */
   projectClosed(forget: string | null): Promise<void>;
   /** Every session the daemon knows. */
   sessionsList(): Promise<SessionStatus[]>;
   /** Stop a session's sandbox; Start runs it again. */
   sessionStop(session: string): Promise<SessionStatus>;
-  /** Calls `f` for each app menu action; returns an unsubscribe function. */
+  /** Calls `f` for each app menu action meant for this window; returns an unsubscribe function. */
   onMenu(f: (action: MenuAction) => void): Promise<() => void>;
   /** Calls `f` with the path of anything dropped on the window. */
   onDrop(f: (path: string) => void): Promise<() => void>;
@@ -277,11 +279,14 @@ const tauriBackend: Backend = {
   initPreview: (repo, choices) => invoke<InitPreview>("init_preview", { repo, choices }),
   initSave: (repo, choices, text) => invoke("init_save", { repo, choices, text }),
   projects: () => invoke<Projects>("projects_get"),
+  projectRestore: () => invoke<RecentProject | null>("project_restore"),
+  projectShow: (repo) => invoke<boolean>("project_show", { repo }),
   projectOpened: (repo, profile) => invoke("project_opened", { repo, profile }),
   projectClosed: (forget) => invoke("project_closed", { forget }),
   sessionsList: () => invoke<SessionStatus[]>("sessions_list"),
   sessionStop: (session) => invoke<SessionStatus>("session_stop", { session }),
-  onMenu: (f) => listen<MenuAction>("menu", (e) => f(e.payload)),
+  // Not the global listen(): that also hears events sent to other windows.
+  onMenu: (f) => getCurrentWebview().listen<MenuAction>("menu", (e) => f(e.payload)),
   onDrop: (f) =>
     getCurrentWebview().onDragDropEvent((e) => {
       if (e.payload.type === "drop" && e.payload.paths.length > 0) f(e.payload.paths[0]);
@@ -331,7 +336,9 @@ const unavailable: Backend = {
   repoCheck: noBackend,
   initPreview: noBackend,
   initSave: noBackend,
-  projects: async () => ({ reopen: false, recent: [] }),
+  projects: async () => ({ recent: [] }),
+  projectRestore: async () => null,
+  projectShow: async () => true,
   projectOpened: async () => {},
   projectClosed: async () => {},
   sessionsList: noBackend,

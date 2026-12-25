@@ -143,6 +143,7 @@ version, release notes and `SHA256SUMS`.
 
 With the desktop app: open fortling, choose a repository and click Start. It offers
 to create an `agent.yaml` if there is none, and asks for the agent's sign-in.
+For another project at the same time, use File › New Window.
 
 With the command line:
 
