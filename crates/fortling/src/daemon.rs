@@ -171,6 +171,20 @@ pub struct Daemon {
     shutdown: tokio::sync::Notify,
 }
 
+/// What the agent terminal runs, from the applied spec.
+fn launch_of(r: &Record) -> terminal::Launch {
+    let agent = &r.applied.agent;
+    terminal::Launch {
+        command: agent.command.clone(),
+        env: agent
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        workdir: sandbox::WORKSPACE.into(),
+    }
+}
+
 /// Digest of a resolved spec, used to bind an approval to exactly what was shown.
 pub fn spec_digest(spec: &ResolvedSpec, profile: Option<&str>) -> String {
     approval_digest(spec, profile, None)
@@ -717,7 +731,7 @@ impl Daemon {
         )
         .map_err(UpError::Invalid)?;
         let mut actions = build_actions;
-        actions.extend(apply(driver.as_ref(), &desired).await?);
+        actions.extend(self.apply_to_session(driver.as_ref(), &desired).await?);
         if let Some(p) = &prepared {
             self.push_egress(driver.as_ref(), &id, &spec, p).await?;
             actions.push(egress_summary(&spec));
@@ -754,6 +768,7 @@ impl Daemon {
         if let Some(dir) = spec_path.parent() {
             self.watch_dir(dir);
         }
+        self.resume_agent(&sessions[&id].record).await;
         let status = self
             .status_of(sessions.get(&id).expect("just inserted"))
             .await;
@@ -787,6 +802,7 @@ impl Daemon {
             return Ok(None);
         };
         self.driver(&s.record.driver)?.stop(id).await?;
+        self.terminals.interrupted(id).await;
         self.egress.forget(id).await;
         s.record.desired_running = false;
         self.save(&s.record)?;
@@ -1137,19 +1153,36 @@ impl Daemon {
             let s = sessions
                 .get(id)
                 .ok_or_else(|| anyhow!("no session '{id}'"))?;
-            let agent = &s.record.applied.agent;
-            let launch = terminal::Launch {
-                command: agent.command.clone(),
-                env: agent
-                    .env
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-                workdir: sandbox::WORKSPACE.into(),
-            };
-            (self.driver(&s.record.driver)?, launch)
+            (self.driver(&s.record.driver)?, launch_of(&s.record))
         };
         self.terminals.attach(id, driver, launch, size).await
+    }
+
+    /// [`apply`], noting when it restarted the sandbox under the agent.
+    async fn apply_to_session(
+        &self,
+        driver: &dyn SandboxDriver,
+        desired: &Desired,
+    ) -> Result<Vec<String>> {
+        let id = &desired.sandbox.name;
+        let instance = |i: Option<SandboxInfo>| i.map(|i| (i.id, i.started_at));
+        let before = instance(driver.inspect(id).await?);
+        let actions = apply(driver, desired).await?;
+        if before != instance(driver.inspect(id).await?) {
+            self.terminals.interrupted(id).await;
+        }
+        Ok(actions)
+    }
+
+    /// Call once the sandbox and its network are ready.
+    async fn resume_agent(&self, r: &Record) {
+        let resumed = match self.driver(&r.driver) {
+            Ok(d) => self.terminals.resume(&r.id, d, launch_of(r)).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = resumed {
+            tracing::warn!(session = %r.id, "restarting the agent failed: {e:#}");
+        }
     }
 
     pub async fn exec(&self, id: &str, start: exec::Start) -> Result<ExecSession> {
@@ -1289,6 +1322,7 @@ impl Daemon {
             }) if SystemTime::now().duration_since(t).unwrap_or_default() >= timeout => {
                 tracing::info!(session = %r.id, "timeout reached ({}): stopping", r.applied.runtime.resources.timeout);
                 driver.stop(&r.id).await?;
+                self.terminals.interrupted(&r.id).await;
                 r.expired = true;
                 self.save(r)?;
                 s.warnings.push(format!(
@@ -1354,12 +1388,13 @@ impl Daemon {
                     p.as_ref().map(|p| &p.plan),
                     &image,
                 )?;
-                apply(driver.as_ref(), &desired).await?;
+                self.apply_to_session(driver.as_ref(), &desired).await?;
                 if let Some(p) = &p {
                     self.egress.forget(&r.id).await;
                     self.push_egress(driver.as_ref(), &r.id, &r.applied, p)
                         .await?;
                 }
+                self.resume_agent(r).await;
                 s.last_error = None;
             }
         }
@@ -1496,7 +1531,7 @@ impl Daemon {
             });
             return Ok(());
         }
-        let actions = apply(driver.as_ref(), &desired).await?;
+        let actions = self.apply_to_session(driver.as_ref(), &desired).await?;
         let id = s.record.id.clone();
         if let Some(p) = &prepared {
             self.push_egress(driver.as_ref(), &id, &spec, p).await?;
@@ -1511,6 +1546,7 @@ impl Daemon {
         self.save(&s.record)?;
         s.pending = None;
         s.warnings = desired.warnings;
+        self.resume_agent(&s.record).await;
         Ok(())
     }
 }

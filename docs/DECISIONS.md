@@ -477,6 +477,11 @@ TTY, in `/workspace`, with `agent.env`, `TERM=xterm-256color` and
 - **Sessions:** `fortling down` forgets the terminal. Stopping or recreating the
   sandbox ends the agent like any process, and clients see it exit.
 
+An agent that exits by itself stays exited until someone restarts it. One that
+fortling took down (Stop, the timeout, or a recreated or restarted sandbox)
+starts again with the sandbox: at once for attached clients, else at the next
+attach.
+
 ## D37. Desktop app ↔ daemon: the same Unix socket, no port
 
 The Tauri backend is a thin client of the daemon's socket through the new

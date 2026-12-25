@@ -3,8 +3,9 @@
 //!
 //! One agent per session. It starts on the first attach, keeps the last
 //! [`SCROLLBACK`] bytes of output for clients that attach later, and fans live
-//! output out to every attached client. When it exits it stays exited until a
-//! client asks for a restart.
+//! output out to every attached client. When it exits by itself it stays exited
+//! until a client asks for a restart. When fortling stops or replaces the
+//! sandbox under it, it starts again with the sandbox.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::pin::Pin;
@@ -109,6 +110,32 @@ impl Terminals {
         term.attach(driver, launch, size).await
     }
 
+    fn get(&self, session: &str) -> Option<Arc<AgentTerm>> {
+        self.map.lock().unwrap().get(session).cloned()
+    }
+
+    /// fortling stopped or replaced the sandbox, taking the agent with it. The
+    /// next attach starts it again.
+    pub async fn interrupted(&self, session: &str) {
+        if let Some(term) = self.get(session) {
+            term.interrupted().await;
+        }
+    }
+
+    /// The sandbox is back: start an interrupted agent now if clients are still
+    /// attached. Otherwise the next attach does.
+    pub async fn resume(
+        &self,
+        session: &str,
+        driver: Arc<dyn SandboxDriver>,
+        launch: Launch,
+    ) -> Result<()> {
+        match self.get(session) {
+            Some(term) => term.resume(driver, launch).await,
+            None => Ok(()),
+        }
+    }
+
     /// The session is gone: drop its terminal (the process went with the sandbox).
     pub fn forget(&self, session: &str) {
         self.map.lock().unwrap().remove(session);
@@ -205,6 +232,38 @@ impl AgentTerm {
             events: self.events.subscribe(),
             term: self.clone(),
         })
+    }
+
+    async fn interrupted(&self) {
+        let mut st = self.state.lock().await;
+        st.ever_started = false;
+        if st.run.take().is_none() {
+            return;
+        }
+        // The output pump of this run no longer speaks for the agent.
+        st.generation += 1;
+        st.exit_code = None;
+        *self.stdin.lock().await = None;
+        let note = b"\r\n[agent stopped with the sandbox]\r\n";
+        st.record(note);
+        let _ = self.events.send(Event::Output(Bytes::from_static(note)));
+        let _ = self
+            .events
+            .send(Event::Msg(ServerMsg::Exited { code: None }));
+    }
+
+    async fn resume(
+        self: &Arc<Self>,
+        driver: Arc<dyn SandboxDriver>,
+        launch: Launch,
+    ) -> Result<()> {
+        let mut st = self.state.lock().await;
+        if st.ever_started || self.events.receiver_count() == 0 {
+            return Ok(());
+        }
+        st.driver = Some(driver);
+        st.launch = Some(launch);
+        self.start(&mut st).await
     }
 
     /// Start the agent; the caller holds the state lock.
