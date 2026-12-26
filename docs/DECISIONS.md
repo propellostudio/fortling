@@ -477,6 +477,11 @@ TTY, in `/workspace`, with `agent.env`, `TERM=xterm-256color` and
 - **Sessions:** `fortling down` forgets the terminal. Stopping or recreating the
   sandbox ends the agent like any process, and clients see it exit.
 
+An agent that exits by itself stays exited until someone restarts it. One that
+fortling took down (Stop, the timeout, or a recreated or restarted sandbox)
+starts again with the sandbox: at once for attached clients, else at the next
+attach.
+
 ## D37. Desktop app ↔ daemon: the same Unix socket, no port
 
 The Tauri backend is a thin client of the daemon's socket through the new
@@ -975,6 +980,12 @@ host" no longer re-runs `up` either: the app notes that the change applies at
 the next Start, which asks for approval if it widens access. Reason: a person
 should be able to look at, and change, what a repo asks for before anything of
 theirs is used for it.
+
+Changed: while the sandbox is **running**, saving from the app runs `up` again,
+so nobody has to Stop and Start. The person has already started it, the save is
+their action, and widening still waits for approval. For edits made outside the
+app, the daemon applies what it safely can, and the app shows a button for the
+rest (approval, or a restart of the agent).
 
 ## D60. Only Start reads the keychain; background work reuses that value or waits
 

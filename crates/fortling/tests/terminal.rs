@@ -299,6 +299,53 @@ async fn attaching_to_an_unknown_or_stopped_session_fails_cleanly() {
 }
 
 #[tokio::test]
+async fn the_agent_starts_again_with_the_sandbox() {
+    let e = env(&spec("[cat]")).await;
+    let (mut ws, _) = e.attach(None).await;
+
+    // Stop takes the agent with it; a client still attached is told.
+    e.daemon.stop(&e.id).await.unwrap();
+    let out = read_until(&mut ws, r#"{"exited":{"code":null}}"#).await;
+    assert!(out.contains("[agent stopped with the sandbox]"), "{out}");
+
+    // Start: the attached client gets a new agent without asking.
+    e.up().await;
+    read_until(&mut ws, r#"{"started":"#).await;
+    assert_eq!(e.agent_execs(), 2);
+
+    // With nobody attached, the next attach starts it.
+    ws.close(None).await.unwrap();
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    e.daemon.stop(&e.id).await.unwrap();
+    e.up().await;
+    assert_eq!(e.agent_execs(), 2);
+    let (_ws, state) = e.attach(None).await;
+    assert!(state.running);
+    assert_eq!(e.agent_execs(), 3);
+}
+
+#[tokio::test]
+async fn an_agent_that_exited_by_itself_starts_again_after_stop_and_start() {
+    let e = env(&spec("[echo, bye]")).await;
+    let (mut ws, _) = e.attach(None).await;
+    read_until(&mut ws, r#"{"exited":{"code":0}}"#).await;
+    drop(ws);
+    // `up` of a running sandbox leaves it exited.
+    e.up().await;
+    let (ws, state) = e.attach(None).await;
+    assert!(!state.running);
+    drop(ws);
+    // Let the server notice the client left: an attached one would be resumed.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    e.daemon.stop(&e.id).await.unwrap();
+    e.up().await;
+    let (_ws, state) = e.attach(None).await;
+    assert!(state.running);
+    assert_eq!(e.agent_execs(), 2);
+}
+
+#[tokio::test]
 async fn down_forgets_the_agent() {
     let e = env(&spec("[cat]")).await;
     let (ws, _) = e.attach(None).await;

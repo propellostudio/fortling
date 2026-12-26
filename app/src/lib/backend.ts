@@ -61,6 +61,8 @@ export interface SessionStatus {
   isolation: string;
   warnings: string[];
   last_error: string | null;
+  /** An agent.yaml edit not applied yet. Absent when there is none. */
+  pending?: { reason: "needs-approval" | "needs-restart" | "invalid"; changes: Change[] } | null;
 }
 
 export type OpenResult =
@@ -161,6 +163,8 @@ export interface Bounds {
   y: number;
   width: number;
   height: number;
+  /** `window.innerHeight`: where the page starts in the window (title bar). */
+  viewportHeight: number;
 }
 
 /** A folder, canonical, and whether it has an agent.yaml. */
