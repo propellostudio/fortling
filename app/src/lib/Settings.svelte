@@ -486,7 +486,7 @@
   <div class="savebar">
     <span class="muted">
       {count
-        ? `${count} unsaved change${count === 1 ? "" : "s"}. ${newFile ? "Nothing is written until you create the file." : "Applies at the next Start; more access asks for your approval first."}`
+        ? `${count} unsaved change${count === 1 ? "" : "s"}. ${newFile ? "Nothing is written until you create the file." : "Saving applies to a running agent, else at the next Start; more access asks for your approval first."}`
         : newFile
           ? "No changes yet."
           : "No unsaved changes."}
