@@ -12,6 +12,7 @@
 //! | GET    | /v1/sessions/{id}/exec        | WebSocket, see [`exec`]    |
 //! | GET    | /v1/sessions/{id}/agent       | WebSocket, see [`agent`]   |
 //! | GET    | /v1/sessions/{id}/log         | → `Vec<serde_json::Value>` (`?tail=N`) |
+//! | POST   | /v1/sessions/{id}/attachments | tar archive → `Vec<`[`attach::Attachment`]`>` |
 //! | GET    | /v1/auth                      | → `Vec<`[`AgentAuthStatus`]`>` |
 //! | PUT    | /v1/auth/{agent}              | [`AuthUpdate`] → [`AgentAuthStatus`] |
 //! | GET    | /v1/agents                    | → `Vec<`[`AgentInfo`]`>` (`?latest=1` asks npm) |
@@ -23,6 +24,8 @@
 //! by default) at `http://<session>-<port>.localhost:<preview port>/`.
 //!
 //! Errors are a non-2xx status with an [`ErrorBody`].
+
+pub mod attach;
 
 use std::path::{Path, PathBuf};
 
@@ -194,6 +197,9 @@ pub enum Phase {
 pub struct SessionStatus {
     pub id: String,
     pub spec_path: PathBuf,
+    /// The host folder mounted at `/workspace`.
+    #[serde(default)]
+    pub workspace: Option<PathBuf>,
     pub profile: Option<String>,
     pub driver: String,
     pub phase: Phase,

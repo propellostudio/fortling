@@ -63,6 +63,7 @@
       case "command":
         return "command";
       case "file":
+      case "attach":
         return "file";
       default:
         return e.kind;
@@ -89,6 +90,8 @@
         return typeof e.count === "number"
           ? `${e.count} changes under ${str(e, "path")}`
           : `${str(e, "op")} ${str(e, "path")}`;
+      case "attach":
+        return `attached ${str(e, "path")}`;
       case "warning":
         return str(e, "message");
       default:

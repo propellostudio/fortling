@@ -9,6 +9,7 @@
 //! | `command` | `fortling` | `via: exec` (`fortling exec`) or `via: agent` (the agent started or exited), seen by the daemon |
 //! | `command` | `sandbox` | `via: shell`: a `bash -c` command, reported from inside the sandbox (best effort: the agent can turn it off or forge it) |
 //! | `file` | `workspace` | a change under the workspace on the host (`op`: create, modify, remove; `many` with a `count` for bursts) |
+//! | `attach` | `fortling` | a file or folder a person copied into the sandbox (`name`, `path` there, `bytes`) |
 //!
 //! Nothing here enforces anything; the log is for people to see what happened.
 
@@ -164,7 +165,7 @@ pub fn categories(e: &Value) -> Vec<&'static str> {
     let mut out = vec![];
     match kind {
         "command" => out.push("command"),
-        "file" => out.push("file"),
+        "file" | "attach" => out.push("file"),
         "dns" | "tls" | "http" => {
             out.push("network");
             if e.get("secrets")
