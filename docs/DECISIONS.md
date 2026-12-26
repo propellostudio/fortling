@@ -530,7 +530,12 @@ Checked against the real CLI with a placeholder value: Claude Code accepts a
 placeholder token, treats it as a subscription token (`oauth-2025-04-20` beta)
 and sends `Authorization: Bearer <placeholder>` to `/v1/messages`, which the
 proxy's header substitution covers. With
-`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` it contacts nothing else. Without
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` it contacts nothing else. That also
+stops it fetching feature flags, without which prompt suggestions stay off, so
+the Claude Code image layer sets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`.
+Suggestions are short requests to `api.anthropic.com` that count toward the
+plan's usage; `agent.env` can set it to `false`. Rejected: allowing the other
+traffic again. Without
 `api.anthropic.com` allowed, Claude Code exits at startup ("Unable to connect to
 Anthropic services").
 
