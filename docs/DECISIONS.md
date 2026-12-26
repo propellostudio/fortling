@@ -1207,3 +1207,41 @@ this is all in the app (`app/src-tauri/src/windows.rs`).
   (`tauri-plugin-single-instance`) would fix that, for another dependency.
 
 Rejected: project tabs, which can't show two agents side by side.
+
+## D74. Attachments: copied in by a person, pasted as a path
+
+An agent CLI gets only terminal input, and it cannot see the host's clipboard or
+files. So a screenshot is copied into the sandbox and its path there is pasted into
+the terminal; the person writes the question and presses Enter. `fortling send
+<file>...` does the copying from a shell and prints the paths (`fortling attach` was
+taken: it opens the terminal).
+
+- **Only a person starts a transfer.** Nothing in the sandbox can ask for one or read
+  the clipboard, so D38 stands. The app reads the clipboard in Rust, only on a paste
+  that holds no text.
+- **Contents, not mounts.** The client sends a tar archive to `POST
+  /v1/sessions/{id}/attachments`. The daemon accepts only regular files and folders
+  with plain relative paths, builds a new archive from them, and unpacks it with an
+  ordinary exec of `sh` and `tar`: no driver-specific copy, and no host path in the
+  sandbox. An image without `tar` cannot take attachments.
+- **Where:** `/tmp/fortling-attachments/<time>/<name>`, a tmpfs: never in the repo, gone
+  when the sandbox stops. At most 25 MB per file and 200 MB per sandbox.
+- **Names:** top-level names keep letters, digits and `._-+=@,`; the rest becomes `_`.
+  They are typed into a terminal, where a control character would be a key press. The
+  daemon composes the path; the sandbox's output is never pasted.
+- **Files already in the workspace** are not copied; the CLI prints their `/workspace`
+  path.
+- **Visible:** each copy is an `attach` entry in the session log. The agent can send what
+  it is given to any host its egress policy allows, so `send` asks before files whose
+  name suggests credentials (`.env`, SSH keys, ...). That is a reminder, not a filter.
+
+- **Dropping on the app** depends only on whether a project is open. With one open,
+  files are attached and never opened as a project; with none, a folder opens as one.
+
+- **Folders** are copied as they are now; later changes on either side stay there, and the
+  app and CLI say so. `.git` and `node_modules` are left out, as is the workspace itself
+  if it is inside. Links are not followed: one could lead anywhere on the computer. The
+  limits (also 2000 files and folders) are checked before anything is read, so a folder
+  arrives whole or not at all.
+
+Not yet: pasting copied files, and copying out of the sandbox.

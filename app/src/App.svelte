@@ -57,6 +57,7 @@
   let drawer = $state<"activity" | "access">("activity");
   let projects = $state<Projects>({ recent: [] });
   let switcher = $state(false);
+  let terminal = $state<ReturnType<typeof Terminal> | null>(null);
 
   /** Set while the running daemon is another version than the app (after an update). */
   let outdated = $state<DaemonStatus | null>(null);
@@ -89,7 +90,7 @@
       .then((u) => offs.push(u))
       .catch((err) => (error = String(err)));
     backend
-      .onDrop((path) => openPath(path, ""))
+      .onDrop(dropped)
       .then((u) => offs.push(u))
       .catch(() => {});
     restore();
@@ -148,8 +149,30 @@
     await openPath(last.repo, last.profile ?? "");
   }
 
+  // With a project open, files are for its agent: never switch projects. With
+  // none open, a folder opens as one (D74).
+  function dropped(paths: string[]) {
+    error = null;
+    if (!repo) {
+      openPath(paths[0], "");
+    } else if (!running) {
+      error = "Start the agent to attach files.";
+    } else if (!terminal) {
+      error = "Go back to the agent's terminal to attach files.";
+    } else {
+      terminal.attach(paths);
+    }
+  }
+
   async function openPath(path: string, p: string) {
     switcher = false;
+    // Checked first: a path that cannot be opened leaves the open project as it is.
+    try {
+      await backend.repoCheck(path);
+    } catch (err) {
+      error = String(err);
+      return;
+    }
     if (!(await backend.projectShow(path).catch(() => true))) return;
     repo = path;
     profile = p;
@@ -575,7 +598,7 @@
       <section class="terminal" aria-label="Agent terminal">
         {#if running && session}
           {#key session.id}
-            <Terminal session={session.id} />
+            <Terminal bind:this={terminal} session={session.id} />
           {/key}
         {:else}
           <div class="empty">

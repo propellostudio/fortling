@@ -179,6 +179,7 @@ fortling init | validate | resolve [--profile p]    # write, check, explain agen
 fortling up [--yes]                                 # create or update the sandbox; asks before widening
 fortling attach                                     # the agent's terminal
 fortling exec -- <cmd>                              # run a command inside
+fortling send <path>...                             # copy files or folders in for the agent; prints their paths
 fortling status                                     # phase, expiry, pending edits
 fortling previews                                   # dev servers and their preview URLs
 fortling logs [--type command|file|network|secret|blocked|warning]
@@ -194,6 +195,8 @@ fortling daemon stop | restart                      # the background daemon (sta
 ## Desktop app
 
 - **Terminal:** the agent, running in the sandbox. Detach and reattach freely.
+  Paste a screenshot, or drop files or folders on the window: they are copied into
+  the sandbox, with their paths in the prompt.
 - **Preview:** dev servers the agent starts (`npm run dev`), live, with hot
   reload. Also at `http://<session>-<port>.localhost:7770/` in your browser.
 - **Activity:** commands, file changes, network requests (blocked ones show the

@@ -15,6 +15,11 @@
   let running = $state(false);
   let exitCode = $state<number | null>(null);
   let error = $state<string | null>(null);
+  let notice = $state<string | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  let attaching = false;
+  /** Dropped files that may hold credentials, waiting for the person. */
+  let ask = $state<{ paths: string[]; names: string[] } | null>(null);
 
   let term: Terminal;
   let fit: FitAddon;
@@ -98,9 +103,92 @@
     if (text) await navigator.clipboard.writeText(text);
   }
 
-  async function pasteClipboard() {
-    const text = await navigator.clipboard.readText();
-    if (text) term.paste(text);
+  // The agent cannot see the clipboard: copy the image into the sandbox and
+  // paste its path there. Enter stays with the person (D74).
+  async function pasteImage() {
+    if (attaching) return;
+    if (!running) {
+      say("Start the agent to paste an image");
+      return;
+    }
+    attaching = true;
+    clearTimeout(noticeTimer);
+    notice = "Attaching…";
+    try {
+      const a = await backend.pasteImage(session);
+      if (disposed) return;
+      if (!a) {
+        say("Nothing to paste: no text or image on the clipboard");
+      } else if (!running) {
+        say("The agent stopped before the image was attached");
+      } else {
+        term.paste(a.path);
+        say(`Attached ${a.name} (${size(a.bytes)})`);
+      }
+    } catch (err) {
+      say(`Not attached: ${err}`);
+    } finally {
+      attaching = false;
+    }
+  }
+
+  /** Files and folders dropped on the window: give them to the agent, paths at its prompt. */
+  export async function attach(paths: string[], allowCredentials = false) {
+    if (attaching) return;
+    ask = null;
+    if (!running) {
+      say("Start the agent to attach files");
+      return;
+    }
+    attaching = true;
+    clearTimeout(noticeTimer);
+    notice = "Attaching…";
+    try {
+      const r = await backend.attachPaths(session, paths, allowCredentials);
+      if (disposed) return;
+      if (r.kind === "mayHoldCredentials") {
+        notice = null;
+        ask = { paths, names: r.names };
+      } else if (!running) {
+        say("The agent stopped before the files were attached");
+      } else {
+        term.paste(r.typed);
+        term.focus();
+        const what = paths.length === 1 ? paths[0].split("/").pop() : `${paths.length} items`;
+        const copy = r.folder ? " as a copy; later changes aren't shared" : "";
+        say([`Attached ${what}${copy}`, ...r.notes].join(". "), r.folder ? 12_000 : undefined);
+      }
+    } catch (err) {
+      say(`Not attached: ${err}`);
+    } finally {
+      attaching = false;
+    }
+  }
+
+  function listed(names: string[]): string {
+    const more = names.length - 3;
+    return names.slice(0, 3).join(", ") + (more > 0 ? ` and ${more} more` : "");
+  }
+
+  function size(bytes: number): string {
+    return bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : `${(bytes / 1e6).toFixed(1)} MB`;
+  }
+
+  function say(text: string, ms = 6000) {
+    if (disposed) return;
+    notice = text;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = null), ms);
+  }
+
+  // Every paste arrives here: Cmd+V, Ctrl+Shift+V and the Edit menu. Text is
+  // xterm's to paste. Without this, an image would reach the agent as an empty
+  // paste.
+  function onPaste(ev: ClipboardEvent) {
+    if (ev.clipboardData?.getData("text/plain")) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    pasteImage();
   }
 
   onMount(() => {
@@ -131,6 +219,7 @@
     term.onResize(({ cols, rows }) => {
       if (handle !== null) backend.terminalResize(handle, cols, rows).catch(() => {});
     });
+    el.addEventListener("paste", onPaste, true);
     // macOS: Cmd+C / Cmd+V go through the Edit menu, which xterm handles.
     // Elsewhere Ctrl+C belongs to the agent, so copy/paste is Ctrl+Shift+C / V.
     term.attachCustomKeyEventHandler((ev) => {
@@ -140,7 +229,7 @@
         return false;
       }
       if (ev.code === "KeyV") {
-        pasteClipboard();
+        // Not a key for the agent. The webview then sends a paste event.
         return false;
       }
       return true;
@@ -163,6 +252,7 @@
   onDestroy(() => {
     disposed = true;
     observer?.disconnect();
+    clearTimeout(noticeTimer);
     if (handle !== null) backend.terminalDetach(handle).catch(() => {});
     term?.dispose();
   });
@@ -178,6 +268,13 @@
       </span>
       <button onclick={restart}>Restart agent</button>
     {/if}
+    {#if ask}
+      {@const paths = ask.paths}
+      <span class="notice" role="alert">{listed(ask.names)} may hold credentials the agent could read.</span>
+      <button onclick={() => attach(paths, true)}>Attach anyway</button>
+      <button onclick={() => (ask = null)}>Cancel</button>
+    {/if}
+    {#if notice}<span class="notice" role="status">{notice}</span>{/if}
     {#if error}<span class="error" title={error}>{error}</span>{/if}
   </div>
   <div class="term" bind:this={el}></div>
@@ -216,6 +313,9 @@
   }
   .dot.on {
     background: #30d158;
+  }
+  .notice {
+    opacity: 0.8;
   }
   .muted {
     opacity: 0.7;

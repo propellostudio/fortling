@@ -54,6 +54,8 @@ crates/
                              static binaries (releases) or from source (D66)
     build.rs                 compiles in the helper binaries named by
                              FORTLING_HELPER_BINARIES (scripts/build-helpers.sh)
+    src/attach.rs            attachments: checks a client's archive, unpacks it in the
+                             sandbox (D74)
     src/activity.rs          the session log: append/tail/categories, workspace
                              watchers, the in-sandbox command hook and collector
 app/                         Tauri 2 + Svelte 5 desktop app
@@ -69,6 +71,7 @@ app/                         Tauri 2 + Svelte 5 desktop app
                              commands allowlisted in build.rs + capabilities (D37)
     src/preview.rs           the IPC-less preview child webviews (D44)
     src/windows.rs           the windows and the project each shows (D73)
+    src/clipboard.rs         the clipboard's image, for pasting screenshots (D74)
 images/proxy/Dockerfile      The helper image: static proxy + relay on `scratch` (never pulled; D34, D66)
 images/{node-24,python-3.13,go-1.25}/
                              The base images: toolchains only; the daemon builds them
@@ -117,6 +120,16 @@ and log), D34 (image).
 
 The agent starts on first attach and outlives every window. It stays exited
 until someone restarts it (D36).
+
+Files for the agent (D74):
+
+```
+ app: pasted image (PNG), dropped paths ───┐
+ fortling send <path>... ──────────────────┴─ tar ─▶ POST /v1/sessions/{id}/attachments
+                                                      │ daemon: check, rebuild, exec `tar -x`
+                                                      ▼
+ path pasted into the terminal / printed ◀── /tmp/fortling-attachments/<time>/<name>
+```
 
 ## Previews
 
