@@ -118,6 +118,10 @@ export interface Preview {
   port: number;
   url: string;
   rewrite_host: boolean;
+  /** Goes up when the page may be stale. */
+  revision: number;
+  /** The page holds a WebSocket open, so it reloads itself. */
+  live_reload: boolean;
   loopback_only: boolean;
 }
 

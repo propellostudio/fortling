@@ -144,6 +144,15 @@ pub struct Previews {
     /// Host-rewrite toggles set from the app, per (session, port).
     overrides: Mutex<HashMap<(String, u16), bool>>,
     port: Mutex<Option<u16>>,
+    servers: Mutex<HashMap<(String, u16), Server>>,
+}
+
+/// What is known about one dev server, to tell when its page is stale.
+#[derive(Default, Clone, Copy)]
+struct Server {
+    gone: bool,
+    returns: u64,
+    sockets: usize,
 }
 
 impl Previews {
@@ -188,7 +197,53 @@ impl Previews {
             .insert((session.to_string(), port), on);
     }
 
+    /// Note which ports are served now: one that was gone and is back counts
+    /// as a new server, whose page should be loaded again.
+    pub fn observe(&self, session: &str, ports: &[u16]) {
+        let mut servers = self.servers.lock().unwrap();
+        for p in ports {
+            servers.entry((session.to_string(), *p)).or_default();
+        }
+        for ((s, port), server) in servers.iter_mut() {
+            if s != session {
+                continue;
+            }
+            let here = ports.contains(port);
+            if here && server.gone {
+                server.returns += 1;
+            }
+            server.gone = !here;
+        }
+    }
+
+    /// (times the server came back, whether a WebSocket to it is open)
+    pub fn server_state(&self, session: &str, port: u16) -> (u64, bool) {
+        let servers = self.servers.lock().unwrap();
+        let s = servers.get(&(session.to_string(), port));
+        s.map_or((0, false), |s| (s.returns, s.sockets > 0))
+    }
+
+    fn socket(&self, key: &(String, u16), open: bool) {
+        let mut servers = self.servers.lock().unwrap();
+        let s = servers.entry(key.clone()).or_default();
+        s.sockets = if open {
+            s.sockets + 1
+        } else {
+            s.sockets.saturating_sub(1)
+        };
+    }
+
+    /// The sandbox stopped: its servers went with it.
+    pub fn stopped(&self, session: &str) {
+        self.scans.lock().unwrap().remove(session);
+        self.observe(session, &[]);
+    }
+
     pub fn forget(&self, session: &str) {
+        self.servers
+            .lock()
+            .unwrap()
+            .retain(|(s, _), _| s != session);
         self.scans.lock().unwrap().remove(session);
         self.overrides
             .lock()
@@ -203,10 +258,15 @@ pub fn views(
     preview_port: u16,
     selected: &[(ListeningPort, bool)],
     overrides: impl Fn(u16) -> Option<bool>,
+    // (revision, live_reload) of a port.
+    freshness: impl Fn(u16) -> (u64, bool),
 ) -> Vec<Preview> {
     selected
         .iter()
-        .map(|(l, rewrite)| Preview {
+        .map(|(l, rewrite)| (l, rewrite, freshness(l.port)))
+        .map(|(l, rewrite, (revision, live_reload))| Preview {
+            revision,
+            live_reload,
             port: l.port,
             url: format!("{}/", origin(session, l.port, preview_port)),
             rewrite_host: overrides(l.port).unwrap_or(*rewrite),
@@ -301,6 +361,10 @@ async fn handle(
         rewrite_request(req.headers_mut(), &preview_origin, port);
     }
     let wants_upgrade = req.headers().contains_key(hyper::header::UPGRADE);
+    let websocket = req
+        .headers()
+        .get(hyper::header::UPGRADE)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
     let downstream_upgrade = wants_upgrade.then(|| hyper::upgrade::on(&mut req));
 
     let key = (session.clone(), port);
@@ -344,12 +408,20 @@ async fn handle(
         // The upstream connection now carries the upgraded protocol.
         *guard = None;
         let up_upgrade = hyper::upgrade::on(&mut resp);
+        let daemon = d.clone();
+        let socket = websocket.then(|| (session.clone(), port));
         tokio::spawn(async move {
             match tokio::try_join!(down, up_upgrade) {
                 Ok((down, up)) => {
                     let mut down = TokioIo::new(down);
                     let mut up = TokioIo::new(up);
+                    if let Some(key) = &socket {
+                        daemon.previews().socket(key, true);
+                    }
                     let _ = tokio::io::copy_bidirectional(&mut down, &mut up).await;
+                    if let Some(key) = &socket {
+                        daemon.previews().socket(key, false);
+                    }
                 }
                 Err(e) => tracing::debug!("preview upgrade failed: {e}"),
             }
@@ -481,7 +553,13 @@ mod tests {
         ]);
         let sel = select_ports(&list, true, &listening);
         assert_eq!(sel, vec![(l(3000, false), false), (l(5173, true), true)]);
-        let v = views("s", 7770, &sel, |p| (p == 5173).then_some(false));
+        let v = views(
+            "s",
+            7770,
+            &sel,
+            |p| (p == 5173).then_some(false),
+            |_| (0, false),
+        );
         assert_eq!(v[0].url, "http://s-3000.localhost:7770/");
         assert!(!v[1].rewrite_host, "override wins");
         assert!(v[1].loopback_only);

@@ -637,6 +637,10 @@ only), so a page that fails to start is no longer a silent blank window.
   session in the daemon), so a new dev server takes a moment to appear.
 - The host-rewrite toggle is not persisted. It resets when the daemon restarts or
   the session is removed. A persistent setting belongs in `preview.ports[].rewriteHost`.
+- A page with no live reload of its own (a static file server) is reloaded by
+  the app when page source files change or its server comes back. An open
+  WebSocket is taken to mean it reloads itself, so hot module reload keeps the
+  page's state. Rejected: injecting a script into served pages.
 - Dev servers that pin an absolute HMR URL (e.g. `server.hmr.clientPort`) or
   build absolute links to `localhost:<port>` need host rewrite off, or need to
   be configured for the preview URL.

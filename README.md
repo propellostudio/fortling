@@ -194,7 +194,8 @@ fortling daemon stop | restart                      # the background daemon (sta
 
 - **Terminal:** the agent, running in the sandbox. Detach and reattach freely.
 - **Preview:** dev servers the agent starts (`npm run dev`), live, with hot
-  reload. Also at `http://<session>-<port>.localhost:7770/` in your browser.
+  reload. A page without its own live reload is reloaded when its source files
+  change. Also at `http://<session>-<port>.localhost:7770/` in your browser.
 - **Activity:** commands, file changes, network requests (blocked ones show the
   rule and offer "Allow this host"), and which secrets were used where.
 - **Settings:** a form for `agent.yaml`, generated from the schema. Each field

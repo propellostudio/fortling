@@ -787,6 +787,7 @@ impl Daemon {
             return Ok(None);
         };
         self.driver(&s.record.driver)?.stop(id).await?;
+        self.previews.stopped(id);
         self.egress.forget(id).await;
         s.record.desired_running = false;
         self.save(&s.record)?;
@@ -1061,9 +1062,19 @@ impl Daemon {
             .ok_or_else(|| anyhow!("the preview server is not running (see the daemon's log)"))?;
         let (driver, selected) = self.selected_previews(id).await?;
         drop(driver);
-        Ok(preview::views(id, preview_port, &selected, |p| {
-            self.previews.rewrite_override(id, p)
-        }))
+        let ports: Vec<u16> = selected.iter().map(|(l, _)| l.port).collect();
+        self.previews.observe(id, &ports);
+        let changes = self.workspaces.page_changes(id);
+        Ok(preview::views(
+            id,
+            preview_port,
+            &selected,
+            |p| self.previews.rewrite_override(id, p),
+            |p| {
+                let (returns, live_reload) = self.previews.server_state(id, p);
+                (changes + returns, live_reload)
+            },
+        ))
     }
 
     /// Toggle host rewrite for one preview (until the session goes away).
