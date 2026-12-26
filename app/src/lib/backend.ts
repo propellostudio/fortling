@@ -159,6 +159,8 @@ export interface Bounds {
   y: number;
   width: number;
   height: number;
+  /** `window.innerHeight`: where the page starts in the window (title bar). */
+  viewportHeight: number;
 }
 
 /** A folder, canonical, and whether it has an agent.yaml. */

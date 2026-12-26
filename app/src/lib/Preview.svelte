@@ -20,7 +20,7 @@
 
   function bounds(): Bounds {
     const r = viewport.getBoundingClientRect();
-    return { x: r.left, y: r.top, width: r.width, height: r.height };
+    return { x: r.left, y: r.top, width: r.width, height: r.height, viewportHeight: window.innerHeight };
   }
 
   async function refresh() {
