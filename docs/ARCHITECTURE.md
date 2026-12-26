@@ -54,6 +54,8 @@ crates/
                              static binaries (releases) or from source (D66)
     build.rs                 compiles in the helper binaries named by
                              FORTLING_HELPER_BINARIES (scripts/build-helpers.sh)
+    src/attach.rs            attachments: checks a client's archive, unpacks it in the
+                             sandbox (D74)
     src/activity.rs          the session log: append/tail/categories, workspace
                              watchers, the in-sandbox command hook and collector
 app/                         Tauri 2 + Svelte 5 desktop app
@@ -67,7 +69,9 @@ app/                         Tauri 2 + Svelte 5 desktop app
   tests/settingsForm.test.ts its tests (`npm test`, node --test)
   src-tauri/                 Tauri backend: a daemon client over the Unix socket;
                              commands allowlisted in build.rs + capabilities (D37)
-    src/preview.rs           the IPC-less preview child webview (D44)
+    src/preview.rs           the IPC-less preview child webviews (D44)
+    src/windows.rs           the windows and the project each shows (D73)
+    src/clipboard.rs         the clipboard's image, for pasting screenshots (D74)
 images/proxy/Dockerfile      The helper image: static proxy + relay on `scratch` (never pulled; D34, D66)
 images/{node-24,python-3.13,go-1.25}/
                              The base images: toolchains only; the daemon builds them
@@ -117,10 +121,20 @@ and log), D34 (image).
 The agent starts on first attach and outlives every window. It stays exited
 until someone restarts it (D36).
 
+Files for the agent (D74):
+
+```
+ app: pasted image (PNG), dropped paths ───┐
+ fortling send <path>... ──────────────────┴─ tar ─▶ POST /v1/sessions/{id}/attachments
+                                                      │ daemon: check, rebuild, exec `tar -x`
+                                                      ▼
+ path pasted into the terminal / printed ◀── /tmp/fortling-attachments/<time>/<name>
+```
+
 ## Previews
 
 ```
- preview webview (child of main window, label "preview", incognito, no capability)
+ preview webview (child of each window, label "preview-<window>", incognito, no capability)
    │ http://<session>-<port>.localhost:7770/   (browsers resolve *.localhost to loopback)
    ▼
  daemon preview server 127.0.0.1:7770 ── Host → (session, port); unknown Host → 404
@@ -255,8 +269,8 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
  │  fortling CLI ─┐                                               │
  │                ├─ HTTP/JSON + WS over Unix socket ─▶ fortling daemon
  │  Tauri app ────┘                                 │  reconcile loop (notify on agent.yaml)
- │    main webview (IPC)                            │  driver registry → driver-docker
- │    preview webview (no IPC, own origin) ──▶ 127.0.0.1:7770  preview router (Host-based)
+ │    UI webview per window (IPC)                   │  driver registry → driver-docker
+ │    preview webviews (no IPC, own origin) ─▶ 127.0.0.1:7770  preview router (Host-based)
  └──────────────────────────────────────────────────┼─────────────┘
                                                     │ Docker Engine API
  ┌──────── per sandbox ───────────────────────────────────────────┐
