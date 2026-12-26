@@ -1,11 +1,12 @@
-//! The preview pane: a child webview of the main window showing a dev server
+//! The preview pane: a child webview of a UI window showing a dev server
 //! from the sandbox.
 //!
 //! The previewed app is untrusted code. It is never an iframe in the main UI:
-//! it gets its own webview (label [`LABEL`]) on its own origin
+//! it gets its own webview (labelled by [`label`]) on its own origin
 //! (`http://<session>-<port>.localhost:<preview port>`), which
 //! - no capability names (capabilities/default.json grants by webview label
-//!   `main` only, never by window), so every IPC call from it is refused;
+//!   `main` and `main-*` only, never by window), so every IPC call from it is
+//!   refused;
 //! - is incognito: no cookies or storage persist, and none are shared with the
 //!   main UI (whose origin differs anyway);
 //! - can only navigate within preview URLs; new windows and downloads are
@@ -13,9 +14,17 @@
 //!   browser.
 
 use tauri::webview::{NewWindowResponse, WebviewBuilder};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
+use tauri::{LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl, Window};
 
-pub const LABEL: &str = "preview";
+/// Label of the preview webview in the window labelled `window`. It must never
+/// match the capability's `main` or `main-*`.
+fn label(window: &str) -> String {
+    format!("preview-{window}")
+}
+
+fn existing(window: &Window) -> Option<Webview> {
+    window.app_handle().get_webview(&label(window.label()))
+}
 
 /// Whether `url` is a preview URL of this daemon: plain http, a single
 /// `<session>-<port>.localhost` label, and the daemon's preview port.
@@ -72,11 +81,11 @@ impl Bounds {
     }
 }
 
-/// Show `url` in the preview webview at `bounds` (CSS pixels of the main
+/// Show `url` in the preview webview at `bounds` (CSS pixels of the UI
 /// webview, which fills the window), creating it on first use.
-pub fn show(app: &AppHandle, url: Url, preview_port: u16, bounds: Bounds) -> Result<(), String> {
+pub fn show(window: &Window, url: Url, preview_port: u16, bounds: Bounds) -> Result<(), String> {
     let b = bounds.clamped();
-    if let Some(w) = app.get_webview(LABEL) {
+    if let Some(w) = existing(window) {
         let same = w.url().map(|u| u == url).unwrap_or(false);
         if !same {
             w.navigate(url).map_err(|e| e.to_string())?;
@@ -84,10 +93,7 @@ pub fn show(app: &AppHandle, url: Url, preview_port: u16, bounds: Bounds) -> Res
         place(&w, b)?;
         return w.show().map_err(|e| e.to_string());
     }
-    let window = app
-        .get_window("main")
-        .ok_or_else(|| "the main window is gone".to_string())?;
-    let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(url))
+    let builder = WebviewBuilder::new(label(window.label()), WebviewUrl::External(url))
         .incognito(true)
         .disable_drag_drop_handler()
         .on_navigation(move |u| is_preview_url(u, preview_port) || u.as_str() == "about:blank")
@@ -109,22 +115,22 @@ fn place(w: &tauri::Webview, b: Bounds) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-pub fn set_bounds(app: &AppHandle, bounds: Bounds) -> Result<(), String> {
-    match app.get_webview(LABEL) {
+pub fn set_bounds(window: &Window, bounds: Bounds) -> Result<(), String> {
+    match existing(window) {
         Some(w) => place(&w, bounds.clamped()),
         None => Ok(()),
     }
 }
 
-pub fn hide(app: &AppHandle) -> Result<(), String> {
-    match app.get_webview(LABEL) {
+pub fn hide(window: &Window) -> Result<(), String> {
+    match existing(window) {
         Some(w) => w.hide().map_err(|e| e.to_string()),
         None => Ok(()),
     }
 }
 
-pub fn reload(app: &AppHandle) -> Result<(), String> {
-    match app.get_webview(LABEL) {
+pub fn reload(window: &Window) -> Result<(), String> {
+    match existing(window) {
         Some(w) => w.reload().map_err(|e| e.to_string()),
         None => Ok(()),
     }
@@ -186,16 +192,19 @@ mod tests {
         assert!(parse("not a url", 7770).is_err());
     }
 
-    /// The preview webview must get no IPC: the capability is scoped to the
-    /// main *webview*. Granting by window would also cover child webviews of
-    /// the main window, and `remote` would open IPC to remote origins.
+    /// Preview webviews must get no IPC: the capability is scoped to the UI
+    /// *webviews*. Granting by window would also cover child webviews of
+    /// those windows, and `remote` would open IPC to remote origins.
     #[test]
-    fn capability_is_scoped_to_the_main_webview() {
+    fn capability_is_scoped_to_the_ui_webviews() {
         let cap: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
         assert!(cap.get("windows").is_none(), "grant by webview, not window");
         assert!(cap.get("remote").is_none(), "no IPC for remote origins");
-        assert_eq!(cap["webviews"], serde_json::json!(["main"]));
+        assert_eq!(cap["webviews"], serde_json::json!(["main", "main-*"]));
+        for window in ["main", "main-2"] {
+            assert!(!label(window).starts_with("main"));
+        }
         let caps = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities"))
             .unwrap()
             .count();

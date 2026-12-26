@@ -15,6 +15,11 @@
   let running = $state(false);
   let exitCode = $state<number | null>(null);
   let error = $state<string | null>(null);
+  let notice = $state<string | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  let attaching = false;
+  /** Dropped files that may hold credentials, waiting for the person. */
+  let ask = $state<{ paths: string[]; names: string[] } | null>(null);
 
   let term: Terminal;
   let fit: FitAddon;
@@ -98,9 +103,117 @@
     if (text) await navigator.clipboard.writeText(text);
   }
 
-  async function pasteClipboard() {
-    const text = await navigator.clipboard.readText();
-    if (text) term.paste(text);
+  // The agent cannot see the clipboard: copy its image or files into the sandbox
+  // and paste their paths there. Enter stays with the person (D74). `text`: what
+  // to paste if it holds no files.
+  async function pasteClipboard(text: string) {
+    if (attaching) return;
+    if (!running) {
+      say("Start the agent to attach something");
+      return;
+    }
+    attaching = true;
+    clearTimeout(noticeTimer);
+    notice = text ? null : "Attaching…";
+    let files: string[] = [];
+    try {
+      const p = await backend.pasteClipboard(session, text !== "");
+      if (disposed) return;
+      if (!running) {
+        say("The agent stopped before anything was pasted");
+      } else if (p.kind === "files") {
+        files = p.paths;
+      } else if (p.kind === "image") {
+        pastePaths(p.attachment.path);
+        say(`Attached ${p.attachment.name} (${size(p.attachment.bytes)})`);
+      } else if (text) {
+        term.paste(text);
+      } else {
+        say("Nothing to paste: no text, image or files on the clipboard");
+      }
+    } catch (err) {
+      say(`Not attached: ${err}`);
+    } finally {
+      attaching = false;
+    }
+    if (files.length) await attach(files);
+  }
+
+  // The space keeps it apart from what is typed or attached next.
+  function pastePaths(typed: string) {
+    term.paste(`${typed} `);
+  }
+
+  async function pickFiles() {
+    try {
+      const paths = await backend.pickFiles();
+      if (paths.length) await attach(paths);
+    } catch (err) {
+      say(`Not attached: ${err}`);
+    }
+    term.focus();
+  }
+
+  /** Files and folders the person dropped, pasted or chose: give them to the agent, paths at its prompt. */
+  export async function attach(paths: string[], allowCredentials = false) {
+    if (attaching) return;
+    ask = null;
+    if (!running) {
+      say("Start the agent to attach files");
+      return;
+    }
+    attaching = true;
+    clearTimeout(noticeTimer);
+    notice = "Attaching…";
+    try {
+      const r = await backend.attachPaths(session, paths, allowCredentials);
+      if (disposed) return;
+      if (r.kind === "mayHoldCredentials") {
+        notice = null;
+        ask = { paths, names: r.names };
+      } else if (!running) {
+        say("The agent stopped before the files were attached");
+      } else {
+        pastePaths(r.typed);
+        term.focus();
+        const what = paths.length === 1 ? paths[0].split("/").pop() : `${paths.length} items`;
+        const copy = r.folder ? " as a copy; later changes aren't shared" : "";
+        say([`Attached ${what}${copy}`, ...r.notes].join(". "), r.folder ? 12_000 : undefined);
+      }
+    } catch (err) {
+      say(`Not attached: ${err}`);
+    } finally {
+      attaching = false;
+    }
+  }
+
+  function listed(names: string[]): string {
+    const more = names.length - 3;
+    return names.slice(0, 3).join(", ") + (more > 0 ? ` and ${more} more` : "");
+  }
+
+  function size(bytes: number): string {
+    return bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : `${(bytes / 1e6).toFixed(1)} MB`;
+  }
+
+  function say(text: string, ms = 6000) {
+    if (disposed) return;
+    notice = text;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = null), ms);
+  }
+
+  // Every paste arrives here: Cmd+V, Ctrl+Shift+V and the Edit menu. Plain text
+  // is xterm's to paste. Copied files may come with their names as text, so
+  // then the clipboard itself decides. Without this, an image would reach the
+  // agent as an empty paste.
+  function onPaste(ev: ClipboardEvent) {
+    const text = ev.clipboardData?.getData("text/plain") ?? "";
+    const types = ev.clipboardData?.types ?? [];
+    if (text && !types.includes("Files") && !types.includes("text/uri-list")) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    pasteClipboard(text);
   }
 
   onMount(() => {
@@ -131,6 +244,7 @@
     term.onResize(({ cols, rows }) => {
       if (handle !== null) backend.terminalResize(handle, cols, rows).catch(() => {});
     });
+    el.addEventListener("paste", onPaste, true);
     // macOS: Cmd+C / Cmd+V go through the Edit menu, which xterm handles.
     // Elsewhere Ctrl+C belongs to the agent, so copy/paste is Ctrl+Shift+C / V.
     term.attachCustomKeyEventHandler((ev) => {
@@ -140,7 +254,7 @@
         return false;
       }
       if (ev.code === "KeyV") {
-        pasteClipboard();
+        // Not a key for the agent. The webview then sends a paste event.
         return false;
       }
       return true;
@@ -163,6 +277,7 @@
   onDestroy(() => {
     disposed = true;
     observer?.disconnect();
+    clearTimeout(noticeTimer);
     if (handle !== null) backend.terminalDetach(handle).catch(() => {});
     term?.dispose();
   });
@@ -177,6 +292,16 @@
         {exitCode === null ? "" : `code ${exitCode} · `}press Enter or
       </span>
       <button onclick={restart}>Restart agent</button>
+    {/if}
+    {#if ask}
+      {@const paths = ask.paths}
+      <span class="notice" role="alert">{listed(ask.names)} may hold credentials the agent could read.</span>
+      <button onclick={() => attach(paths, true)}>Attach anyway</button>
+      <button onclick={() => (ask = null)}>Cancel</button>
+    {/if}
+    {#if notice}<span class="notice" role="status">{notice}</span>{/if}
+    {#if running}
+      <button class="attach" onclick={pickFiles} title="Give the agent files. You can also drop or paste them, folders too.">Attach…</button>
     {/if}
     {#if error}<span class="error" title={error}>{error}</span>{/if}
   </div>
@@ -216,6 +341,13 @@
   }
   .dot.on {
     background: #30d158;
+  }
+  .attach {
+    margin-left: auto;
+    flex: none;
+  }
+  .notice {
+    opacity: 0.8;
   }
   .muted {
     opacity: 0.7;

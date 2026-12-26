@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The main window: a header with the
+  // A window, showing one project (File › New Window for another): a header with the
   // project switcher and Start/Stop, the agent terminal and the preview side by
   // side, and a drawer with Activity and Access. Settings is a full view.
   // Connect, approval and the new-agent.yaml review are sheets over the window.
@@ -55,8 +55,9 @@
   let specGone = $state(false);
   let page = $state<"session" | "settings">("session");
   let drawer = $state<"activity" | "access">("activity");
-  let projects = $state<Projects>({ reopen: false, recent: [] });
+  let projects = $state<Projects>({ recent: [] });
   let switcher = $state(false);
+  let terminal = $state<ReturnType<typeof Terminal> | null>(null);
 
   /** Set while the running daemon is another version than the app (after an update). */
   let outdated = $state<DaemonStatus | null>(null);
@@ -89,11 +90,18 @@
       .then((u) => offs.push(u))
       .catch((err) => (error = String(err)));
     backend
-      .onDrop((path) => openPath(path, ""))
+      .onDrop(dropped)
       .then((u) => offs.push(u))
       .catch(() => {});
     restore();
     checkDaemon();
+    // Other windows open projects and restart the daemon too.
+    const refocused = () => {
+      loadProjects();
+      if (outdated) checkDaemon();
+    };
+    window.addEventListener("focus", refocused);
+    offs.push(() => window.removeEventListener("focus", refocused));
     return () => offs.forEach((u) => u());
   });
 
@@ -121,24 +129,51 @@
     }
   }
 
-  // At launch, reopen the last project that opened with an agent.yaml, unless
-  // it was closed. Only opened: nothing runs until Start (D59).
-  async function restore() {
+  async function loadProjects() {
     projects = await backend.projects().catch(() => projects);
-    const last = projects.recent[0];
-    if (!projects.reopen || !last || repo) return;
+  }
+
+  // At launch, reopen the project this window had, unless it was closed.
+  // Only opened: nothing runs until Start (D59).
+  async function restore() {
+    await loadProjects();
+    const last = await backend.projectRestore().catch(() => null);
+    if (!last || repo) return;
     const c = await backend.repoCheck(last.repo).catch(() => null);
     if (!c?.hasSpec) {
       // Moved, deleted, or its agent.yaml is gone: start empty, and forget it.
       await backend.projectClosed(last.repo).catch(() => {});
-      projects = await backend.projects().catch(() => projects);
+      await loadProjects();
       return;
     }
     await openPath(last.repo, last.profile ?? "");
   }
 
+  // With a project open, files are for its agent: never switch projects. With
+  // none open, a folder opens as one (D74).
+  function dropped(paths: string[]) {
+    error = null;
+    if (!repo) {
+      openPath(paths[0], "");
+    } else if (!running) {
+      error = "Start the agent to attach files.";
+    } else if (!terminal) {
+      error = "Go back to the agent's terminal to attach files.";
+    } else {
+      terminal.attach(paths);
+    }
+  }
+
   async function openPath(path: string, p: string) {
     switcher = false;
+    // Checked first: a path that cannot be opened leaves the open project as it is.
+    try {
+      await backend.repoCheck(path);
+    } catch (err) {
+      error = String(err);
+      return;
+    }
+    if (!(await backend.projectShow(path).catch(() => true))) return;
     repo = path;
     profile = p;
     page = "session";
@@ -167,11 +202,9 @@
     installed = null;
     switcher = false;
     page = "session";
+    backend.projectShow(null).catch(() => {});
     if (forget) backend.projectClosed(null).catch(() => {});
-    backend
-      .projects()
-      .then((p) => (projects = p))
-      .catch(() => {});
+    loadProjects();
   }
 
   // After agent.yaml is saved (Settings, "Allow this host"): show the new
@@ -565,7 +598,7 @@
       <section class="terminal" aria-label="Agent terminal">
         {#if running && session}
           {#key session.id}
-            <Terminal session={session.id} />
+            <Terminal bind:this={terminal} session={session.id} />
           {/key}
         {:else}
           <div class="empty">

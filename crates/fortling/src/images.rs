@@ -111,6 +111,13 @@ pub fn agent_build(base: &str, name: &str, agent: &Agent, version: &str) -> Resu
         bail!("agent '{name}' has an invalid npm package or binary in the catalog");
     }
     let base_tag = base_tag(base).ok_or_else(|| anyhow!("'{base}' is not in the catalog"))?;
+    // Claude Code turns its prompt suggestions on with a fetched feature flag,
+    // which CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC stops it fetching (D40).
+    // Set in the image, not the exec, so `agent.env` can still turn them off.
+    let agent_env = match name {
+        "claude-code" => "ENV CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true\n",
+        _ => "",
+    };
     let dockerfile = format!(
         "FROM {base_tag}\n\
          RUN npm install -g --no-fund --no-audit --loglevel=error {pkg}@{version} \\\n \
@@ -120,6 +127,7 @@ pub fn agent_build(base: &str, name: &str, agent: &Agent, version: &str) -> Resu
          && echo {hook} | base64 -d > {HOOK_PATH} \\\n \
          && chmod 0644 {HOOK_PATH}\n\
          ENV BASH_ENV={HOOK_PATH}\n\
+         {agent_env}\
          LABEL {LABEL_AGENT}=\"{name}\" {LABEL_AGENT_VERSION}=\"{version}\"\n",
         pkg = agent.npm,
         bin = agent.bin,
@@ -381,6 +389,11 @@ mod tests {
                 .contains("ENV BASH_ENV=/etc/fortling/bash-env.sh\n")
         );
         assert!(!r.dockerfile.contains("--mount"), "classic builder only");
+        let suggestions = "ENV CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true\n";
+        assert!(r.dockerfile.contains(suggestions));
+        let codex = catalog.agent("codex").unwrap();
+        let other = agent_build("node-24", "codex", codex, "2.1.4").unwrap();
+        assert!(!other.dockerfile.contains(suggestions));
         assert_eq!(r.labels[LABEL_AGENT_VERSION], "2.1.4");
         let b = agent_build("node-24", "claude-code", claude, "1.0.0+b.1").unwrap();
         assert!(b.tag.contains("1.0.0_b.1"), "{}", b.tag);

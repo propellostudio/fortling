@@ -1,8 +1,8 @@
 fn main() {
     // List every command so Tauri generates an `allow-<command>` permission for
-    // each and denies any command a capability does not grant. Only the main
-    // webview gets them (capabilities/default.json); the preview webview loads
-    // untrusted code and gets none.
+    // each and denies any command a capability does not grant. Only the
+    // windows' UI webviews get them (capabilities/default.json); preview webviews
+    // load untrusted code and get none.
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "ui_log",
@@ -17,6 +17,8 @@ fn main() {
             "init_preview",
             "init_save",
             "projects_get",
+            "project_restore",
+            "project_show",
             "project_opened",
             "project_closed",
             "sessions_list",
@@ -34,6 +36,8 @@ fn main() {
             "terminal_resize",
             "terminal_restart",
             "terminal_detach",
+            "paste_clipboard",
+            "attach_paths",
             "preview_list",
             "preview_set_rewrite",
             "preview_show",

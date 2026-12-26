@@ -2,7 +2,7 @@
 //!
 //! Spec commands (`init`, `validate`, `resolve`, `schema`) run locally. `daemon`
 //! runs the daemon; the lifecycle commands (`up`, `status`, `stop`, `down`,
-//! `exec`, `logs`) talk to it over its Unix socket. `secrets` works on the OS
+//! `exec`, `send`, `logs`) talk to it over its Unix socket. `secrets` works on the OS
 //! keychain directly, and `catalog` on the agent catalog in fortling's state
 //! directory (the daemon reads it afresh for every operation).
 
@@ -153,6 +153,18 @@ enum Command {
     Attach {
         #[arg(long, short)]
         file: Option<PathBuf>,
+    },
+    /// Copy files and folders into this repo's sandbox for the agent to read,
+    /// and print their paths there. What is already in the workspace is not copied.
+    Send {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Path to agent.yaml.
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// Send files that may hold credentials without asking.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// List the dev servers in this repo's sandbox and their preview URLs.
     Previews {
@@ -393,6 +405,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             // stdin is read on a blocking thread that only returns on input.
             rt.shutdown_background();
             r.map(|_| ExitCode::SUCCESS)
+        }
+        Command::Send { files, file, yes } => {
+            let path = spec_path(file.as_deref())?;
+            rt()?
+                .block_on(lifecycle::send(&path, &files, yes))
+                .map(|_| ExitCode::SUCCESS)
         }
         Command::Previews { file, json } => {
             let path = spec_path(file.as_deref())?;

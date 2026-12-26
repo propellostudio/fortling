@@ -545,12 +545,7 @@ impl Daemon {
 
     /// Watch the session's workspace on the host for the log.
     fn watch_workspace(&self, r: &Record) {
-        let root = r
-            .spec_path
-            .parent()
-            .map(|d| d.join(&r.applied.workspace.mount))
-            .and_then(|p| p.canonicalize().ok());
-        if let Some(root) = root {
+        if let Some(root) = workspace_root(r) {
             self.workspaces.watch(self.log.clone(), &r.id, &root);
         }
     }
@@ -1197,6 +1192,36 @@ impl Daemon {
         Ok(driver.exec(id, req).await?)
     }
 
+    /// Copy files a person picked into the running sandbox (D74).
+    pub async fn attach_files(
+        &self,
+        id: &str,
+        files: crate::attach::Checked,
+    ) -> Result<Vec<fortling_api::attach::Attachment>> {
+        let s = self
+            .status(id)
+            .await
+            .ok_or_else(|| anyhow!("no session '{id}'"))?;
+        if s.phase != Phase::Running {
+            bail!("the sandbox is not running; start it first");
+        }
+        let driver = self.driver(&s.driver)?;
+        let done = crate::attach::copy(driver.as_ref(), id, files).await?;
+        for a in &done {
+            self.log.append(
+                id,
+                "fortling",
+                serde_json::json!({
+                    "kind": "attach",
+                    "name": a.name,
+                    "path": a.path,
+                    "bytes": a.bytes,
+                }),
+            );
+        }
+        Ok(done)
+    }
+
     async fn status_of(&self, s: &Session) -> SessionStatus {
         let r = &s.record;
         let mut last_error = s.last_error.clone();
@@ -1230,6 +1255,7 @@ impl Daemon {
         SessionStatus {
             id: r.id.clone(),
             spec_path: r.spec_path.clone(),
+            workspace: workspace_root(r),
             profile: r.profile.clone(),
             driver: r.driver.clone(),
             phase,
@@ -1646,6 +1672,12 @@ fn egress_summary(spec: &ResolvedSpec) -> String {
         out.push_str(&format!("; secrets as placeholders: {}", names.join(", ")));
     }
     out
+}
+
+/// The host folder mounted at `/workspace`.
+fn workspace_root(r: &Record) -> Option<PathBuf> {
+    let dir = r.spec_path.parent()?;
+    dir.join(&r.applied.workspace.mount).canonicalize().ok()
 }
 
 pub fn human_bytes(b: u64) -> String {

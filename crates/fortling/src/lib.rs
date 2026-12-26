@@ -2,6 +2,7 @@
 //! is the CLI; this library is shared with the tests.
 
 pub mod activity;
+pub mod attach;
 pub mod daemon;
 pub mod egress;
 pub mod fetch;

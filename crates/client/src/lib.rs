@@ -1,6 +1,7 @@
 //! Client side of the daemon API: HTTP/JSON and WebSocket over the Unix socket.
 //! Shared by the `fortling` CLI and the desktop app.
 
+pub mod attach;
 mod launch;
 pub mod paths;
 pub mod spec_file;
@@ -102,22 +103,32 @@ impl Client {
         path: &str,
         body: Option<&B>,
     ) -> Result<Reply<T>> {
+        let body = match body {
+            Some(b) => Bytes::from(serde_json::to_vec(b)?),
+            None => Bytes::new(),
+        };
+        self.send(method, path, "application/json", body).await
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        content_type: &str,
+        body: Bytes,
+    ) -> Result<Reply<T>> {
         let stream = self.connect().await?;
         let (mut sender, conn) =
             hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         tokio::spawn(async move {
             let _ = conn.await;
         });
-        let body = match body {
-            Some(b) => Full::new(Bytes::from(serde_json::to_vec(b)?)),
-            None => Full::new(Bytes::new()),
-        };
         let req = Request::builder()
             .method(method)
             .uri(path)
             .header("host", "fortling")
-            .header("content-type", "application/json")
-            .body(body)?;
+            .header("content-type", content_type)
+            .body(Full::new(body))?;
         let res = sender.send_request(req).await?;
         let status = res.status();
         let bytes = res.into_body().collect().await?.to_bytes();
