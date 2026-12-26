@@ -40,7 +40,7 @@
     "allow-terminal-resize",
     "allow-terminal-restart",
     "allow-terminal-detach",
-    "allow-paste-image",
+    "allow-paste-clipboard",
     "allow-attach-paths",
     "allow-preview-list",
     "allow-preview-set-rewrite",

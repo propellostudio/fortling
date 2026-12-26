@@ -1,18 +1,35 @@
-//! The image on the system clipboard. Read here because webviews differ in
-//! whether and how they hand images to a page. Only on a paste by the person.
+//! The files or image on the system clipboard. Read here because webviews
+//! differ in whether and how they hand them to a page. Only on a paste by the
+//! person.
+
+use std::path::PathBuf;
 
 use arboard::{Clipboard, Error};
 
-/// The clipboard's image as PNG; `None` if there is none.
-pub fn image_png() -> Result<Option<Vec<u8>>, String> {
+pub enum Content {
+    /// Files and folders copied in a file manager.
+    Files(Vec<PathBuf>),
+    /// PNG.
+    Image(Vec<u8>),
+    Neither,
+}
+
+/// What is on the clipboard besides text. `image`: also look for an image; not
+/// when there is text, which spreadsheets and others copy with a picture of it.
+pub fn read(image: bool) -> Result<Content, String> {
     let mut clipboard = Clipboard::new().map_err(|e| format!("reading the clipboard: {e}"))?;
-    // A copied file may come with its icon as the image: not what was meant.
-    if clipboard.get().file_list().is_ok_and(|f| !f.is_empty()) {
-        return Err("copied files cannot be pasted yet; drop them on the window instead".into());
+    // First: a copied file may come with its icon as the image.
+    if let Ok(files) = clipboard.get().file_list()
+        && !files.is_empty()
+    {
+        return Ok(Content::Files(files));
+    }
+    if !image {
+        return Ok(Content::Neither);
     }
     match clipboard.get_image() {
-        Ok(i) => encode(i.width, i.height, &i.bytes).map(Some),
-        Err(Error::ContentNotAvailable) => Ok(None),
+        Ok(i) => encode(i.width, i.height, &i.bytes).map(Content::Image),
+        Err(Error::ContentNotAvailable) => Ok(Content::Neither),
         Err(e) => Err(format!("reading the clipboard: {e}")),
     }
 }

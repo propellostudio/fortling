@@ -218,6 +218,12 @@ export type AttachResult =
   | { kind: "attached"; typed: string; notes: string[]; folder: boolean }
   | { kind: "mayHoldCredentials"; names: string[] };
 
+/** `files`: copied files, for `attachPaths`. `image`: it is in the sandbox. */
+export type Pasted =
+  | { kind: "files"; paths: string[] }
+  | { kind: "image"; attachment: Attachment }
+  | { kind: "neither" };
+
 export interface Backend {
   repoCheck(repo: string): Promise<RepoCheck>;
   /** The agent.yaml `fortling init` would write; choices left out are detected. Nothing is written. */
@@ -261,9 +267,11 @@ export interface Backend {
   terminalInput(handle: number, data: Uint8Array): Promise<void>;
   terminalResize(handle: number, cols: number, rows: number): Promise<void>;
   terminalRestart(handle: number): Promise<void>;
-  /** Copy the clipboard's image into the sandbox; null if it holds none. Only call this when the person pastes. */
-  pasteImage(session: string): Promise<Attachment | null>;
-  /** Give the agent files and folders the person dropped; copies those outside the workspace. */
+  /** Files on the clipboard, or its image, copied into the sandbox (not looked for if there is text). Only call this when the person pastes. */
+  pasteClipboard(session: string, hasText: boolean): Promise<Pasted>;
+  /** Native file picker for attachments; empty if cancelled. */
+  pickFiles(): Promise<string[]>;
+  /** Give the agent files and folders the person dropped, pasted or chose; copies those outside the workspace. */
   attachPaths(session: string, paths: string[], allowCredentials: boolean): Promise<AttachResult>;
   /** Stop showing the terminal; the agent keeps running. */
   terminalDetach(handle: number): Promise<void>;
@@ -330,7 +338,8 @@ const tauriBackend: Backend = {
   terminalResize: (handle, cols, rows) => invoke("terminal_resize", { handle, cols, rows }),
   terminalRestart: (handle) => invoke("terminal_restart", { handle }),
   terminalDetach: (handle) => invoke("terminal_detach", { handle }),
-  pasteImage: (session) => invoke<Attachment | null>("paste_image", { session }),
+  pasteClipboard: (session, hasText) => invoke<Pasted>("paste_clipboard", { session, hasText }),
+  pickFiles: async () => (await openDialog({ multiple: true, title: "Attach files" })) ?? [],
   attachPaths: (session, paths, allowCredentials) =>
     invoke<AttachResult>("attach_paths", { session, paths, allowCredentials }),
   agentsList: (latest) => invoke<AgentInfo[]>("agents_list", { latest }),
@@ -380,7 +389,8 @@ const unavailable: Backend = {
   terminalResize: noBackend,
   terminalRestart: noBackend,
   terminalDetach: noBackend,
-  pasteImage: noBackend,
+  pasteClipboard: noBackend,
+  pickFiles: noBackend,
   attachPaths: noBackend,
   agentsList: noBackend,
   agentUpdate: noBackend,

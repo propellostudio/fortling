@@ -1218,7 +1218,7 @@ taken: it opens the terminal).
 
 - **Only a person starts a transfer.** Nothing in the sandbox can ask for one or read
   the clipboard, so D38 stands. The app reads the clipboard in Rust, only on a paste
-  that holds no text.
+  without text or with files.
 - **Contents, not mounts.** The client sends a tar archive to `POST
   /v1/sessions/{id}/attachments`. The daemon accepts only regular files and folders
   with plain relative paths, builds a new archive from them, and unpacks it with an
@@ -1244,4 +1244,8 @@ taken: it opens the terminal).
   limits (also 2000 files and folders) are checked before anything is read, so a folder
   arrives whole or not at all.
 
-Not yet: pasting copied files, and copying out of the sandbox.
+- **Copied files** paste like dropped ones, although file managers also put their names on
+  the clipboard as text. Text with a picture of it (spreadsheets) pastes as text. The
+  Attach button opens the file picker; folders are dropped or pasted.
+
+Not yet: copying out of the sandbox.

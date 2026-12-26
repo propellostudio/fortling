@@ -103,36 +103,53 @@
     if (text) await navigator.clipboard.writeText(text);
   }
 
-  // The agent cannot see the clipboard: copy the image into the sandbox and
-  // paste its path there. Enter stays with the person (D74).
-  async function pasteImage() {
+  // The agent cannot see the clipboard: copy its image or files into the sandbox
+  // and paste their paths there. Enter stays with the person (D74). `text`: what
+  // to paste if it holds no files.
+  async function pasteClipboard(text: string) {
     if (attaching) return;
     if (!running) {
-      say("Start the agent to paste an image");
+      say("Start the agent to attach something");
       return;
     }
     attaching = true;
     clearTimeout(noticeTimer);
-    notice = "Attaching…";
+    notice = text ? null : "Attaching…";
+    let files: string[] = [];
     try {
-      const a = await backend.pasteImage(session);
+      const p = await backend.pasteClipboard(session, text !== "");
       if (disposed) return;
-      if (!a) {
-        say("Nothing to paste: no text or image on the clipboard");
-      } else if (!running) {
-        say("The agent stopped before the image was attached");
+      if (!running) {
+        say("The agent stopped before anything was pasted");
+      } else if (p.kind === "files") {
+        files = p.paths;
+      } else if (p.kind === "image") {
+        term.paste(p.attachment.path);
+        say(`Attached ${p.attachment.name} (${size(p.attachment.bytes)})`);
+      } else if (text) {
+        term.paste(text);
       } else {
-        term.paste(a.path);
-        say(`Attached ${a.name} (${size(a.bytes)})`);
+        say("Nothing to paste: no text, image or files on the clipboard");
       }
     } catch (err) {
       say(`Not attached: ${err}`);
     } finally {
       attaching = false;
     }
+    if (files.length) await attach(files);
   }
 
-  /** Files and folders dropped on the window: give them to the agent, paths at its prompt. */
+  async function pickFiles() {
+    try {
+      const paths = await backend.pickFiles();
+      if (paths.length) await attach(paths);
+    } catch (err) {
+      say(`Not attached: ${err}`);
+    }
+    term.focus();
+  }
+
+  /** Files and folders the person dropped, pasted or chose: give them to the agent, paths at its prompt. */
   export async function attach(paths: string[], allowCredentials = false) {
     if (attaching) return;
     ask = null;
@@ -181,14 +198,17 @@
     noticeTimer = setTimeout(() => (notice = null), ms);
   }
 
-  // Every paste arrives here: Cmd+V, Ctrl+Shift+V and the Edit menu. Text is
-  // xterm's to paste. Without this, an image would reach the agent as an empty
-  // paste.
+  // Every paste arrives here: Cmd+V, Ctrl+Shift+V and the Edit menu. Plain text
+  // is xterm's to paste. Copied files may come with their names as text, so
+  // then the clipboard itself decides. Without this, an image would reach the
+  // agent as an empty paste.
   function onPaste(ev: ClipboardEvent) {
-    if (ev.clipboardData?.getData("text/plain")) return;
+    const text = ev.clipboardData?.getData("text/plain") ?? "";
+    const types = ev.clipboardData?.types ?? [];
+    if (text && !types.includes("Files") && !types.includes("text/uri-list")) return;
     ev.preventDefault();
     ev.stopImmediatePropagation();
-    pasteImage();
+    pasteClipboard(text);
   }
 
   onMount(() => {
@@ -275,6 +295,9 @@
       <button onclick={() => (ask = null)}>Cancel</button>
     {/if}
     {#if notice}<span class="notice" role="status">{notice}</span>{/if}
+    {#if running}
+      <button class="attach" onclick={pickFiles} title="Give the agent files. You can also drop or paste them, folders too.">Attach…</button>
+    {/if}
     {#if error}<span class="error" title={error}>{error}</span>{/if}
   </div>
   <div class="term" bind:this={el}></div>
@@ -313,6 +336,10 @@
   }
   .dot.on {
     background: #30d158;
+  }
+  .attach {
+    margin-left: auto;
+    flex: none;
   }
   .notice {
     opacity: 0.8;

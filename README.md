@@ -195,8 +195,8 @@ fortling daemon stop | restart                      # the background daemon (sta
 ## Desktop app
 
 - **Terminal:** the agent, running in the sandbox. Detach and reattach freely.
-  Paste a screenshot, or drop files or folders on the window: they are copied into
-  the sandbox, with their paths in the prompt.
+  Paste a screenshot, or paste or drop files and folders: they are copied into the
+  sandbox, with their paths in the prompt.
 - **Preview:** dev servers the agent starts (`npm run dev`), live, with hot
   reload. Also at `http://<session>-<port>.localhost:7770/` in your browser.
 - **Activity:** commands, file changes, network requests (blocked ones show the

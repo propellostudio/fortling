@@ -1100,16 +1100,34 @@ fn terminal_detach(terms: tauri::State<'_, Terminals>, handle: u32) -> Result<()
     Ok(())
 }
 
-/// Copy the image on the clipboard into the session's sandbox (D74). `None`:
-/// there is no image. The UI calls it only when the person pastes; the bytes
-/// go straight to the daemon, not through the webview.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Pasted {
+    /// Copied files, for `attach_paths`; nothing was sent yet.
+    Files {
+        paths: Vec<PathBuf>,
+    },
+    /// The image is in the sandbox.
+    Image {
+        attachment: fortling_api::attach::Attachment,
+    },
+    Neither,
+}
+
+/// Paste what is on the clipboard besides text (D74): name the copied files,
+/// or copy the image into the session's sandbox. The UI calls it only when the
+/// person pastes; an image goes straight to the daemon, not through the webview.
 #[tauri::command]
-async fn paste_image(session: String) -> Result<Option<fortling_api::attach::Attachment>, String> {
+async fn paste_clipboard(session: String, has_text: bool) -> Result<Pasted, String> {
     check_session(&session)?;
-    let image = tauri::async_runtime::spawn_blocking(clipboard::image_png)
+    let content = tauri::async_runtime::spawn_blocking(move || clipboard::read(!has_text))
         .await
         .map_err(|e| e.to_string())??;
-    let Some(data) = image else { return Ok(None) };
+    let data = match content {
+        clipboard::Content::Files(paths) => return Ok(Pasted::Files { paths }),
+        clipboard::Content::Neither => return Ok(Pasted::Neither),
+        clipboard::Content::Image(data) => data,
+    };
     if data.len() as u64 > fortling_api::attach::MAX_FILE {
         return Err(format!(
             "the image is larger than {} MB",
@@ -1124,7 +1142,8 @@ async fn paste_image(session: String) -> Result<Option<fortling_api::attach::Att
         .attach(&session, &[file])
         .await
         .map_err(|e| format!("{e:#}"))?;
-    Ok(done.pop())
+    let attachment = done.pop().ok_or("incomplete reply")?;
+    Ok(Pasted::Image { attachment })
 }
 
 #[derive(Serialize)]
@@ -1142,7 +1161,7 @@ enum AttachResult {
     MayHoldCredentials { names: Vec<String> },
 }
 
-/// Give the agent the files and folders the person dropped on the window (D74).
+/// Give the agent the files and folders the person dropped, pasted or chose (D74).
 #[tauri::command]
 async fn attach_paths(
     session: String,
@@ -1257,7 +1276,7 @@ pub fn run() {
             terminal_resize,
             terminal_restart,
             terminal_detach,
-            paste_image,
+            paste_clipboard,
             attach_paths,
             preview_list,
             preview_set_rewrite,

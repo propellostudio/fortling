@@ -36,7 +36,7 @@ fn main() {
             "terminal_resize",
             "terminal_restart",
             "terminal_detach",
-            "paste_image",
+            "paste_clipboard",
             "attach_paths",
             "preview_list",
             "preview_set_rewrite",
