@@ -1,7 +1,7 @@
 //! CLI commands that talk to the daemon.
 
 use std::io::{IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -487,8 +487,59 @@ pub fn format_log_entry(e: &serde_json::Value) -> String {
             Some(n) => format!("{time} file    {n} changes under {}", s("path")),
             None => format!("{time} file    {:<6} {}", s("op"), s("path")),
         },
+        "attach" => format!(
+            "{time} attach  {} ({} bytes)",
+            s("path"),
+            e.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0)
+        ),
         _ => format!("{time} {e}"),
     }
+}
+
+/// Copy files and folders into the sandbox and print where the agent finds each one.
+pub async fn send(spec_path: &Path, files: &[PathBuf], yes: bool) -> Result<()> {
+    use fortling::client::attach::Sent;
+    let id = fortling_api::session_id(spec_path);
+    let c = client()?;
+    let mut sent = c.send_paths(&id, files, yes).await?;
+    if let Sent::MayHoldCredentials(names) = &sent {
+        let more = names.len().saturating_sub(10);
+        let mut list = names[..names.len() - more].join(", ");
+        if more > 0 {
+            list += &format!(" and {more} more");
+        }
+        if !std::io::stdin().is_terminal() {
+            bail!("not sent: {list} may hold credentials (re-run with --yes to send anyway)");
+        }
+        eprint!(
+            "{list} may hold credentials, which the agent could then read. Send anyway? [y/N] "
+        );
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if !matches!(line.trim(), "y" | "Y" | "yes") {
+            bail!("not sent");
+        }
+        sent = c.send_paths(&id, files, true).await?;
+    }
+    if let Sent::Done {
+        paths,
+        notes,
+        folder,
+    } = sent
+    {
+        for path in paths {
+            println!("{path}");
+        }
+        // Not on stdout, which holds only paths.
+        for note in notes {
+            eprintln!("{note}");
+        }
+        if folder {
+            eprintln!("The folder is a copy: later changes to it or by the agent are not shared.");
+        }
+    }
+    Ok(())
 }
 
 pub async fn down(spec_path: &Path, purge: bool) -> Result<()> {

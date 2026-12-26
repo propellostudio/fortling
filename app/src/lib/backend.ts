@@ -205,6 +205,25 @@ export interface DaemonStatus {
   app: string;
 }
 
+/** A file copied into the sandbox. */
+export interface Attachment {
+  name: string;
+  /** Absolute path in the sandbox, safe to paste into a terminal. */
+  path: string;
+  bytes: number;
+}
+
+/** `typed`: the sandbox paths, escaped for a terminal. `notes`: what was left out of folders. `folder`: one was copied. */
+export type AttachResult =
+  | { kind: "attached"; typed: string; notes: string[]; folder: boolean }
+  | { kind: "mayHoldCredentials"; names: string[] };
+
+/** `files`: copied files, for `attachPaths`. `image`: it is in the sandbox. */
+export type Pasted =
+  | { kind: "files"; paths: string[] }
+  | { kind: "image"; attachment: Attachment }
+  | { kind: "neither" };
+
 export interface Backend {
   repoCheck(repo: string): Promise<RepoCheck>;
   /** The agent.yaml `fortling init` would write; choices left out are detected. Nothing is written. */
@@ -226,8 +245,8 @@ export interface Backend {
   sessionStop(session: string): Promise<SessionStatus>;
   /** Calls `f` for each app menu action meant for this window; returns an unsubscribe function. */
   onMenu(f: (action: MenuAction) => void): Promise<() => void>;
-  /** Calls `f` with the path of anything dropped on the window. */
-  onDrop(f: (path: string) => void): Promise<() => void>;
+  /** Calls `f` with the paths of anything dropped on the window. */
+  onDrop(f: (paths: string[]) => void): Promise<() => void>;
   resolveSpec(repo: string, profile: string | null): Promise<ResolvedView>;
   /** Native folder picker; null if cancelled. */
   pickRepo(): Promise<string | null>;
@@ -248,6 +267,12 @@ export interface Backend {
   terminalInput(handle: number, data: Uint8Array): Promise<void>;
   terminalResize(handle: number, cols: number, rows: number): Promise<void>;
   terminalRestart(handle: number): Promise<void>;
+  /** Files on the clipboard, or its image, copied into the sandbox (not looked for if there is text). Only call this when the person pastes. */
+  pasteClipboard(session: string, hasText: boolean): Promise<Pasted>;
+  /** Native file picker for attachments; empty if cancelled. */
+  pickFiles(): Promise<string[]>;
+  /** Give the agent files and folders the person dropped, pasted or chose; copies those outside the workspace. */
+  attachPaths(session: string, paths: string[], allowCredentials: boolean): Promise<AttachResult>;
   /** Stop showing the terminal; the agent keeps running. */
   terminalDetach(handle: number): Promise<void>;
   /** The running daemon's version and the app's; asking starts the daemon if needed. */
@@ -289,7 +314,7 @@ const tauriBackend: Backend = {
   onMenu: (f) => getCurrentWebview().listen<MenuAction>("menu", (e) => f(e.payload)),
   onDrop: (f) =>
     getCurrentWebview().onDragDropEvent((e) => {
-      if (e.payload.type === "drop" && e.payload.paths.length > 0) f(e.payload.paths[0]);
+      if (e.payload.type === "drop" && e.payload.paths.length > 0) f(e.payload.paths);
     }),
   resolveSpec: (repo, profile) => invoke<ResolvedView>("resolve_spec", { repo, profile }),
   pickRepo: async () => {
@@ -313,6 +338,10 @@ const tauriBackend: Backend = {
   terminalResize: (handle, cols, rows) => invoke("terminal_resize", { handle, cols, rows }),
   terminalRestart: (handle) => invoke("terminal_restart", { handle }),
   terminalDetach: (handle) => invoke("terminal_detach", { handle }),
+  pasteClipboard: (session, hasText) => invoke<Pasted>("paste_clipboard", { session, hasText }),
+  pickFiles: async () => (await openDialog({ multiple: true, title: "Attach files" })) ?? [],
+  attachPaths: (session, paths, allowCredentials) =>
+    invoke<AttachResult>("attach_paths", { session, paths, allowCredentials }),
   agentsList: (latest) => invoke<AgentInfo[]>("agents_list", { latest }),
   agentUpdate: async (name) =>
     (await invoke<{ agent: AgentInfo }>("agent_update", { name })).agent.current,
@@ -360,6 +389,9 @@ const unavailable: Backend = {
   terminalResize: noBackend,
   terminalRestart: noBackend,
   terminalDetach: noBackend,
+  pasteClipboard: noBackend,
+  pickFiles: noBackend,
+  attachPaths: noBackend,
   agentsList: noBackend,
   agentUpdate: noBackend,
   authList: noBackend,

@@ -17,7 +17,7 @@ SSH=(ssh -i "$KEY" -o IdentitiesOnly=yes -o UserKnownHostsFile="$KNOWN"
      -o StrictHostKeyChecking=yes -o ForwardAgent=no -o BatchMode=yes "$TEST_VM")
 
 if [[ $# -eq 0 ]]; then
-  set -- -p fortling --test lifecycle --test security --test agent --test preview_docker --test cache_docker --test activity_docker --test helper_docker -- --nocapture --test-threads=1
+  set -- -p fortling --test lifecycle --test security --test agent --test preview_docker --test cache_docker --test activity_docker --test helper_docker --test attach_docker -- --nocapture --test-threads=1
 fi
 
 echo "==> syncing working tree to $TEST_VM:~/fortling" >&2

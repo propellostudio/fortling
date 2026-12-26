@@ -5,6 +5,7 @@
 //! Every command is listed in build.rs and granted to the windows' UI webviews
 //! only (capabilities/default.json). Preview webviews get none (see preview.rs).
 
+mod clipboard;
 mod preview;
 mod windows;
 
@@ -969,6 +970,18 @@ impl Terminals {
     }
 }
 
+/// Session ids go into request paths.
+fn check_session(session: &str) -> Result<(), String> {
+    if session
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        Ok(())
+    } else {
+        Err("invalid session id".into())
+    }
+}
+
 /// Attach to a session's agent terminal. Returns a handle for input, resize,
 /// restart and detach; events arrive on `on_event`.
 #[tauri::command]
@@ -980,12 +993,7 @@ async fn terminal_attach(
     rows: u16,
     on_event: Channel<TermEvent>,
 ) -> Result<u32, String> {
-    if !session
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-')
-    {
-        return Err("invalid session id".into());
-    }
+    check_session(&session)?;
     let ws = client()?
         .websocket(&format!("/v1/sessions/{session}/agent"))
         .await
@@ -1092,6 +1100,99 @@ fn terminal_detach(terms: tauri::State<'_, Terminals>, handle: u32) -> Result<()
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Pasted {
+    /// Copied files, for `attach_paths`; nothing was sent yet.
+    Files {
+        paths: Vec<PathBuf>,
+    },
+    /// The image is in the sandbox.
+    Image {
+        attachment: fortling_api::attach::Attachment,
+    },
+    Neither,
+}
+
+/// Paste what is on the clipboard besides text (D74): name the copied files,
+/// or copy the image into the session's sandbox. The UI calls it only when the
+/// person pastes; an image goes straight to the daemon, not through the webview.
+#[tauri::command]
+async fn paste_clipboard(session: String, has_text: bool) -> Result<Pasted, String> {
+    check_session(&session)?;
+    let content = tauri::async_runtime::spawn_blocking(move || clipboard::read(!has_text))
+        .await
+        .map_err(|e| e.to_string())??;
+    let data = match content {
+        clipboard::Content::Files(paths) => return Ok(Pasted::Files { paths }),
+        clipboard::Content::Neither => return Ok(Pasted::Neither),
+        clipboard::Content::Image(data) => data,
+    };
+    if data.len() as u64 > fortling_api::attach::MAX_FILE {
+        return Err(format!(
+            "the image is larger than {} MB",
+            fortling_api::attach::MAX_FILE >> 20
+        ));
+    }
+    let file = fortling_client::attach::Entry {
+        path: "screenshot.png".into(),
+        data: Some(data),
+    };
+    let mut done = client()?
+        .attach(&session, &[file])
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let attachment = done.pop().ok_or("incomplete reply")?;
+    Ok(Pasted::Image { attachment })
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum AttachResult {
+    /// The files' sandbox paths, ready to paste into the terminal.
+    Attached {
+        typed: String,
+        /// What was left out of folders.
+        notes: Vec<String>,
+        /// A folder was copied: later changes are not shared.
+        folder: bool,
+    },
+    /// Nothing was copied; call again with `allow_credentials` if the person agrees.
+    MayHoldCredentials { names: Vec<String> },
+}
+
+/// Give the agent the files and folders the person dropped, pasted or chose (D74).
+#[tauri::command]
+async fn attach_paths(
+    session: String,
+    paths: Vec<PathBuf>,
+    allow_credentials: bool,
+) -> Result<AttachResult, String> {
+    use fortling_client::attach::{Sent, typed};
+    check_session(&session)?;
+    let sent = client()?
+        .send_paths(&session, &paths, allow_credentials)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(match sent {
+        Sent::Done {
+            paths,
+            notes,
+            folder,
+        } => AttachResult::Attached {
+            notes,
+            folder,
+            typed: paths
+                .iter()
+                .map(|p| typed(p))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("{e:#}"))?
+                .join(" "),
+        },
+        Sent::MayHoldCredentials(names) => AttachResult::MayHoldCredentials { names },
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1175,6 +1276,8 @@ pub fn run() {
             terminal_resize,
             terminal_restart,
             terminal_detach,
+            paste_clipboard,
+            attach_paths,
             preview_list,
             preview_set_rewrite,
             preview_show,
