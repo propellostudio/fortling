@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
-  "description": "IPC for the main UI webview only, granted by webview label (a window grant would also cover the preview, a child webview of the main window). The preview webview loads untrusted code from the sandbox and gets no capability.",
+  "description": "IPC for the UI webview of each window only, granted by webview label (a window grant would also cover the preview, a child webview of the same window). Preview webviews (preview-*) load untrusted code from the sandbox and get no capability.",
   "webviews": [
-    "main"
+    "main",
+    "main-*"
   ],
   "permissions": [
     "core:default",
@@ -20,6 +21,8 @@
     "allow-init-preview",
     "allow-init-save",
     "allow-projects-get",
+    "allow-project-restore",
+    "allow-project-show",
     "allow-project-opened",
     "allow-project-closed",
     "allow-sessions-list",
@@ -37,6 +40,8 @@
     "allow-terminal-resize",
     "allow-terminal-restart",
     "allow-terminal-detach",
+    "allow-paste-clipboard",
+    "allow-attach-paths",
     "allow-preview-list",
     "allow-preview-set-rewrite",
     "allow-preview-show",

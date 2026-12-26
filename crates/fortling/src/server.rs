@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -48,6 +48,10 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/sessions/{id}/exec", get(exec_ws))
         .route("/v1/sessions/{id}/agent", get(agent_ws))
         .route("/v1/sessions/{id}/log", get(log))
+        .route(
+            "/v1/sessions/{id}/attachments",
+            post(attach).layer(DefaultBodyLimit::max(fortling_api::attach::MAX_BODY)),
+        )
         .route("/v1/sessions/{id}/previews", get(previews))
         .route("/v1/sessions/{id}/previews/{port}", post(set_preview))
         .with_state(daemon)
@@ -177,6 +181,25 @@ async fn log(
     match d.log(&id, q.tail.unwrap_or(50).min(10_000), q.category.as_deref()) {
         Ok(v) => Json(v).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn attach(
+    State(d): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if d.status(&id).await.is_none() {
+        return err(StatusCode::NOT_FOUND, format!("no session '{id}'"));
+    }
+    let files = match crate::attach::check(&body) {
+        Ok(f) => f,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    };
+    drop(body);
+    match d.attach_files(&id, files).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::CONFLICT, format!("{e:#}")),
     }
 }
 
