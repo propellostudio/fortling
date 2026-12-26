@@ -2,10 +2,11 @@
 //! that agent.yaml or the daemon does not; closing the window detaches from the
 //! agent, which keeps running in the daemon.
 //!
-//! Every command is listed in build.rs and granted to the main webview only
-//! (capabilities/default.json). The preview webview gets none (see preview.rs).
+//! Every command is listed in build.rs and granted to the windows' UI webviews
+//! only (capabilities/default.json). Preview webviews get none (see preview.rs).
 
 mod preview;
+mod windows;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,6 +22,8 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+
+use windows::{Project, Windows};
 
 #[derive(Serialize)]
 struct ResolvedView {
@@ -98,29 +101,29 @@ async fn preview_set_rewrite(
 // would block.
 #[tauri::command]
 async fn preview_show(
-    app: tauri::AppHandle,
+    window: tauri::Window,
     url: String,
     bounds: preview::Bounds,
     port: tauri::State<'_, PreviewPort>,
 ) -> Result<(), String> {
     let preview_port = port.get().await?;
     let url = preview::parse(&url, preview_port)?;
-    preview::show(&app, url, preview_port, bounds)
+    preview::show(&window, url, preview_port, bounds)
 }
 
 #[tauri::command]
-async fn preview_bounds(app: tauri::AppHandle, bounds: preview::Bounds) -> Result<(), String> {
-    preview::set_bounds(&app, bounds)
+async fn preview_bounds(window: tauri::Window, bounds: preview::Bounds) -> Result<(), String> {
+    preview::set_bounds(&window, bounds)
 }
 
 #[tauri::command]
-async fn preview_hide(app: tauri::AppHandle) -> Result<(), String> {
-    preview::hide(&app)
+async fn preview_hide(window: tauri::Window) -> Result<(), String> {
+    preview::hide(&window)
 }
 
 #[tauri::command]
-async fn preview_reload(app: tauri::AppHandle) -> Result<(), String> {
-    preview::reload(&app)
+async fn preview_reload(window: tauri::Window) -> Result<(), String> {
+    preview::reload(&window)
 }
 
 #[tauri::command]
@@ -396,22 +399,27 @@ fn init_save(repo: String, choices: InitChoices, text: String) -> Result<(), Str
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// A project the app opened (with a valid agent.yaml).
-#[derive(Serialize, serde::Deserialize, Clone)]
-struct RecentProject {
-    repo: String,
-    profile: Option<String>,
-}
-
 /// What the app remembers between launches: recently opened projects, newest
-/// first, and whether to reopen the newest at launch (false once it was closed).
+/// first, and the ones open in a window, to reopen at launch.
 #[derive(Serialize, serde::Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
 struct Projects {
     #[serde(default)]
-    reopen: bool,
+    open: Vec<Project>,
     #[serde(default)]
-    recent: Vec<RecentProject>,
+    recent: Vec<Project>,
+    /// From before there were several windows: reopen the newest recent one.
+    #[serde(default, skip_serializing)]
+    reopen: bool,
+}
+
+impl Projects {
+    fn to_reopen(&self) -> Vec<Project> {
+        if self.open.is_empty() && self.reopen {
+            self.recent.first().cloned().into_iter().collect()
+        } else {
+            self.open.clone()
+        }
+    }
 }
 
 const MAX_RECENT: usize = 8;
@@ -433,12 +441,17 @@ fn projects_load(app: &tauri::AppHandle) -> Projects {
         .unwrap_or_default()
 }
 
-fn projects_store(app: &tauri::AppHandle, p: &Projects) -> Result<(), String> {
+/// Write `p`, with the projects open in the windows now.
+fn projects_store(app: &tauri::AppHandle, mut p: Projects) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(open) = app.state::<Windows>().open_projects() {
+        p.open = open;
+    }
     let path = projects_path(app)?;
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    let body = serde_json::to_vec_pretty(p).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec_pretty(&p).map_err(|e| e.to_string())?;
     std::fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -447,37 +460,81 @@ fn projects_get(app: tauri::AppHandle) -> Projects {
     projects_load(&app)
 }
 
-/// `repo` opened with a valid agent.yaml: newest recent, reopened at launch.
+/// The project this window had open when the app last ran.
+#[tauri::command]
+fn project_restore(window: tauri::Window, windows: tauri::State<'_, Windows>) -> Option<Project> {
+    windows.project(window.label())
+}
+
+/// This window is about to show `repo` (none: it is empty). False if another
+/// window shows it already: that one comes to the front instead.
+#[tauri::command]
+fn project_show(
+    window: tauri::Window,
+    windows: tauri::State<'_, Windows>,
+    repo: Option<String>,
+) -> bool {
+    use tauri::Manager;
+    // As project_opened gets it. A missing folder is reported when it is opened.
+    let repo = repo.map(|r| match std::fs::canonicalize(&r) {
+        Ok(dir) => dir.display().to_string(),
+        Err(_) => r,
+    });
+    // The title tells windows apart in the Window menu and the task switcher.
+    let title = repo
+        .as_ref()
+        .and_then(|r| Some(PathBuf::from(r).file_name()?.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "fortling".into());
+    if let Some(other) = windows.show(window.label(), repo) {
+        if let Some(w) = window.app_handle().get_window(&other) {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+        return false;
+    }
+    let _ = window.set_title(&title);
+    true
+}
+
+/// `repo` opened in this window with a valid agent.yaml: newest recent,
+/// reopened at launch.
 #[tauri::command]
 fn project_opened(
-    app: tauri::AppHandle,
+    window: tauri::Window,
+    windows: tauri::State<'_, Windows>,
     repo: String,
     profile: Option<String>,
 ) -> Result<(), String> {
-    let mut p = projects_load(&app);
-    p.recent.retain(|r| r.repo != repo);
-    p.recent.insert(
-        0,
-        RecentProject {
-            repo,
-            profile: profile.filter(|x| !x.is_empty()),
-        },
-    );
+    use tauri::Manager;
+    let project = Project {
+        repo,
+        profile: profile.filter(|x| !x.is_empty()),
+    };
+    windows.set_project(window.label(), Some(project.clone()));
+    let app = window.app_handle();
+    let mut p = projects_load(app);
+    p.recent.retain(|r| r.repo != project.repo);
+    p.recent.insert(0, project);
     p.recent.truncate(MAX_RECENT);
-    p.reopen = true;
-    projects_store(&app, &p)
+    projects_store(app, p)
 }
 
-/// The open project was closed: start empty next launch. `forget`: also drop
-/// `repo` from the recent list (it moved, or lost its agent.yaml).
+/// This window's project was closed: don't reopen it at launch. `forget`: also
+/// drop `repo` from the recent list (it moved, or lost its agent.yaml).
 #[tauri::command]
-fn project_closed(app: tauri::AppHandle, forget: Option<String>) -> Result<(), String> {
-    let mut p = projects_load(&app);
-    p.reopen = false;
+fn project_closed(
+    window: tauri::Window,
+    windows: tauri::State<'_, Windows>,
+    forget: Option<String>,
+) -> Result<(), String> {
+    use tauri::Manager;
+    windows.set_project(window.label(), None);
+    let app = window.app_handle();
+    let mut p = projects_load(app);
     if let Some(repo) = forget {
         p.recent.retain(|r| r.repo != repo);
     }
-    projects_store(&app, &p)
+    projects_store(app, p)
 }
 
 /// Every session the daemon knows, to show which projects are running.
@@ -509,11 +566,19 @@ async fn session_stop(session: String) -> Result<SessionStatus, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// The standard menu, with Open Project… and Close Project at the top of
-/// File. Choosing one sends a `menu` event (the item's id) to the main webview.
+/// The standard menu, with New Window, Open Project… and Close Project at the
+/// top of File. The project items send a `menu` event (the item's id) to the UI
+/// of the active window.
 fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     let menu = Menu::default(app)?;
+    let new = MenuItem::with_id(
+        app,
+        "new-window",
+        "New Window",
+        true,
+        Some("CmdOrCtrl+Shift+N"),
+    )?;
     let open = MenuItem::with_id(
         app,
         "open-project",
@@ -528,9 +593,16 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
             .cloned()
     });
     match file {
-        Some(file) => file.prepend_items(&[&open, &close, &PredefinedMenuItem::separator(app)?])?,
+        Some(file) => {
+            file.prepend_items(&[&new, &open, &close, &PredefinedMenuItem::separator(app)?])?
+        }
         // Linux: the default menu has no File menu.
-        None => menu.prepend(&Submenu::with_items(app, "File", true, &[&open, &close])?)?,
+        None => menu.prepend(&Submenu::with_items(
+            app,
+            "File",
+            true,
+            &[&new, &open, &close],
+        )?)?,
     }
     Ok(menu)
 }
@@ -867,15 +939,33 @@ enum TermCmd {
 #[derive(Default)]
 struct Terminals {
     next: AtomicU32,
-    handles: Mutex<HashMap<u32, mpsc::UnboundedSender<TermCmd>>>,
+    handles: Mutex<HashMap<u32, Attached>>,
+}
+
+struct Attached {
+    /// Label of the window that shows it.
+    window: String,
+    tx: mpsc::UnboundedSender<TermCmd>,
 }
 
 impl Terminals {
     fn send(&self, handle: u32, cmd: TermCmd) -> Result<(), String> {
-        let tx = self.handles.lock().unwrap().get(&handle).cloned();
-        tx.ok_or_else(|| "terminal is not attached".to_string())?
-            .send(cmd)
-            .map_err(|_| "terminal is not attached".to_string())
+        let handles = self.handles.lock().unwrap();
+        handles
+            .get(&handle)
+            .and_then(|t| t.tx.send(cmd).ok())
+            .ok_or_else(|| "terminal is not attached".to_string())
+    }
+
+    /// A window is gone, without its page saying goodbye: detach its terminals,
+    /// or their connections would last until the app quits.
+    fn window_closed(&self, window: &str) {
+        self.handles.lock().unwrap().retain(|_, t| {
+            if t.window == window {
+                let _ = t.tx.send(TermCmd::Detach);
+            }
+            t.window != window
+        });
     }
 }
 
@@ -883,6 +973,7 @@ impl Terminals {
 /// restart and detach; events arrive on `on_event`.
 #[tauri::command]
 async fn terminal_attach(
+    window: tauri::Window,
     terms: tauri::State<'_, Terminals>,
     session: String,
     cols: u16,
@@ -912,7 +1003,13 @@ async fn terminal_attach(
 
     let handle = terms.next.fetch_add(1, Ordering::SeqCst) + 1;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    terms.handles.lock().unwrap().insert(handle, tx);
+    terms.handles.lock().unwrap().insert(
+        handle,
+        Attached {
+            window: window.label().into(),
+            tx,
+        },
+    );
 
     tokio::spawn(async move {
         let b64 = base64::engine::general_purpose::STANDARD;
@@ -988,9 +1085,9 @@ fn terminal_restart(terms: tauri::State<'_, Terminals>, handle: u32) -> Result<(
 /// Stop showing the terminal. The agent keeps running in the daemon.
 #[tauri::command]
 fn terminal_detach(terms: tauri::State<'_, Terminals>, handle: u32) -> Result<(), String> {
-    let tx = terms.handles.lock().unwrap().remove(&handle);
-    if let Some(tx) = tx {
-        let _ = tx.send(TermCmd::Detach);
+    let t = terms.handles.lock().unwrap().remove(&handle);
+    if let Some(t) = t {
+        let _ = t.tx.send(TermCmd::Detach);
     }
     Ok(())
 }
@@ -1003,11 +1100,48 @@ pub fn run() {
         .manage(PreviewPort::default())
         .menu(app_menu)
         .on_menu_event(|app, event| {
-            use tauri::Emitter;
-            let id = event.id().as_ref();
-            if id == "open-project" || id == "close-project" {
-                let _ = app.emit_to("main", "menu", id);
+            use tauri::{Emitter, Manager};
+            let windows = app.state::<Windows>();
+            match event.id().as_ref() {
+                "new-window" => {
+                    if let Err(e) = windows.open_new(app) {
+                        eprintln!("[fortling] cannot open a window: {e}");
+                    }
+                }
+                id @ ("open-project" | "close-project") => {
+                    if let Some(label) = windows.active() {
+                        let _ = app.emit_to(label, "menu", id);
+                    }
+                }
+                _ => {}
             }
+        })
+        .on_window_event(|window, event| {
+            use tauri::{Manager, WindowEvent};
+            let app = window.app_handle();
+            let windows = app.state::<Windows>();
+            match event {
+                WindowEvent::Focused(true) => windows.focused(window.label()),
+                // Only when the person closes this window. Quitting closes them
+                // all without this event, so all are reopened at launch.
+                WindowEvent::CloseRequested { .. } => {
+                    if windows.close(window.label()) {
+                        let _ = projects_store(app, projects_load(app));
+                    }
+                }
+                WindowEvent::Destroyed => app.state::<Terminals>().window_closed(window.label()),
+                _ => {}
+            }
+        })
+        // The windows are created here, not from tauri.conf.json (`create: false`):
+        // how many there are depends on the last run.
+        .setup(|app| {
+            use tauri::Manager;
+            app.manage(Windows::new(&app.path().app_config_dir()?));
+            let app = app.handle();
+            app.state::<Windows>()
+                .restore(app, projects_load(app).to_reopen())?;
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             ui_log,
@@ -1022,6 +1156,8 @@ pub fn run() {
             init_preview,
             init_save,
             projects_get,
+            project_restore,
+            project_show,
             project_opened,
             project_closed,
             sessions_list,
@@ -1181,6 +1317,41 @@ mod tests {
         let v = settings_view("version: 1\nbogus: 1\n".into(), None).unwrap();
         assert!(v.file.is_none() && v.resolved.is_none());
         assert!(v.problem.unwrap().contains("bogus"));
+    }
+
+    #[test]
+    fn projects_from_before_several_windows_are_reopened() {
+        let load = |v| serde_json::from_value::<Projects>(v).unwrap();
+        let recent = json!([{"repo": "/x", "profile": "ci"}, {"repo": "/y", "profile": null}]);
+        let old = load(json!({"reopen": true, "recent": recent}));
+        assert_eq!(old.to_reopen(), old.recent[..1]);
+        assert!(
+            load(json!({"reopen": false, "recent": recent}))
+                .to_reopen()
+                .is_empty()
+        );
+        let new = load(json!({"open": recent, "recent": []}));
+        assert_eq!(new.to_reopen().len(), 2);
+        // Written without the old field, so closing every project sticks.
+        assert!(serde_json::to_value(old).unwrap().get("reopen").is_none());
+    }
+
+    #[test]
+    fn closing_a_window_detaches_only_its_terminals() {
+        let terms = Terminals::default();
+        let attach = |handle, window: &str| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let window = window.into();
+            let t = Attached { window, tx };
+            terms.handles.lock().unwrap().insert(handle, t);
+            rx
+        };
+        let (mut a, mut b) = (attach(1, "main"), attach(2, "main-2"));
+        terms.window_closed("main-2");
+        assert!(matches!(b.try_recv(), Ok(TermCmd::Detach)));
+        assert!(a.try_recv().is_err());
+        assert!(terms.send(1, TermCmd::Restart).is_ok());
+        assert!(terms.send(2, TermCmd::Restart).is_err());
     }
 
     // These shapes are what src/lib/backend.ts expects.

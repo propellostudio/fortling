@@ -1185,3 +1185,25 @@ in step and still needs tags to name versions.
   sets about the same floor.
 - **Only GitHub's own actions, and no build cache**, in the release workflow: its
   output is what users run.
+
+## D73. File › New Window: one project per window
+
+To work on several projects, people had to switch projects in the one window or
+start a second copy of the app. File › New Window (Cmd/Ctrl+Shift+N) opens an
+empty window next to the active one. The daemon already ran several sessions;
+this is all in the app (`app/src-tauri/src/windows.rs`).
+
+- **A project is shown by one window.** Opening it in another brings the first to
+  the front: two terminals on one agent is not a second agent.
+- **Launch reopens the projects of all windows** (D63 reopened one). Closing a
+  window forgets its project, except the last window's: closing that one quits the
+  app. Quitting keeps them all. `projects.json` lists them in `open`.
+- **IPC is still granted by webview label:** `main` and `main-*`, the windows' UI.
+  Each window has its own preview webview, `preview-<window>`, which matches
+  neither and gets nothing (D44).
+- **A second copy of the app** (Linux launchers start one) opens an empty window and
+  doesn't touch the list; a lock file in the config folder tells them apart. The two
+  copies don't know each other's windows. Handing over to the first copy
+  (`tauri-plugin-single-instance`) would fix that, for another dependency.
+
+Rejected: project tabs, which can't show two agents side by side.

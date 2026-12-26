@@ -67,7 +67,8 @@ app/                         Tauri 2 + Svelte 5 desktop app
   tests/settingsForm.test.ts its tests (`npm test`, node --test)
   src-tauri/                 Tauri backend: a daemon client over the Unix socket;
                              commands allowlisted in build.rs + capabilities (D37)
-    src/preview.rs           the IPC-less preview child webview (D44)
+    src/preview.rs           the IPC-less preview child webviews (D44)
+    src/windows.rs           the windows and the project each shows (D73)
 images/proxy/Dockerfile      The helper image: static proxy + relay on `scratch` (never pulled; D34, D66)
 images/{node-24,python-3.13,go-1.25}/
                              The base images: toolchains only; the daemon builds them
@@ -120,7 +121,7 @@ until someone restarts it (D36).
 ## Previews
 
 ```
- preview webview (child of main window, label "preview", incognito, no capability)
+ preview webview (child of each window, label "preview-<window>", incognito, no capability)
    │ http://<session>-<port>.localhost:7770/   (browsers resolve *.localhost to loopback)
    ▼
  daemon preview server 127.0.0.1:7770 ── Host → (session, port); unknown Host → 404
@@ -255,8 +256,8 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
  │  fortling CLI ─┐                                               │
  │                ├─ HTTP/JSON + WS over Unix socket ─▶ fortling daemon
  │  Tauri app ────┘                                 │  reconcile loop (notify on agent.yaml)
- │    main webview (IPC)                            │  driver registry → driver-docker
- │    preview webview (no IPC, own origin) ──▶ 127.0.0.1:7770  preview router (Host-based)
+ │    UI webview per window (IPC)                   │  driver registry → driver-docker
+ │    preview webviews (no IPC, own origin) ─▶ 127.0.0.1:7770  preview router (Host-based)
  └──────────────────────────────────────────────────┼─────────────┘
                                                     │ Docker Engine API
  ┌──────── per sandbox ───────────────────────────────────────────┐

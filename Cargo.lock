@@ -1547,6 +1547,7 @@ dependencies = [
  "fortling-client",
  "fortling-spec",
  "futures-util",
+ "libc",
  "serde",
  "serde_json",
  "tauri",
