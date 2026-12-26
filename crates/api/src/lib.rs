@@ -137,6 +137,13 @@ pub struct Preview {
     pub rewrite_host: bool,
     /// Bound to the sandbox's loopback only (still previewable).
     pub loopback_only: bool,
+    /// Goes up when the page may be stale: page source files in the workspace
+    /// changed, or the server came back. Only comparable with earlier values.
+    #[serde(default)]
+    pub revision: u64,
+    /// A WebSocket to it is open, so it is taken to reload itself (HMR).
+    #[serde(default)]
+    pub live_reload: bool,
 }
 
 /// Body of `POST /v1/sessions/{id}/previews/{port}`.
