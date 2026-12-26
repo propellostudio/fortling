@@ -161,9 +161,12 @@ fn acceptance(driver: &str) {
 
     // Editing resources and running up again reconciles the change in place.
     std::fs::write(&spec_path, spec(driver, 3, "3Gi")).unwrap();
+    // The daemon's file watcher may apply the edit before `up` does, which
+    // then has nothing left to do. The result is checked either way.
     let out = d.ok(&["up"], &repo);
     assert!(
-        out.contains("updated resources in place: cpus 2 → 3, memory 2Gi → 3Gi"),
+        out.contains("updated resources in place: cpus 2 → 3, memory 2Gi → 3Gi")
+            || out.contains("no changes"),
         "{out}"
     );
     let s2 = d.status(&repo);
