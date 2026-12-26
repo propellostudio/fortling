@@ -124,7 +124,7 @@
       } else if (p.kind === "files") {
         files = p.paths;
       } else if (p.kind === "image") {
-        term.paste(p.attachment.path);
+        pastePaths(p.attachment.path);
         say(`Attached ${p.attachment.name} (${size(p.attachment.bytes)})`);
       } else if (text) {
         term.paste(text);
@@ -137,6 +137,11 @@
       attaching = false;
     }
     if (files.length) await attach(files);
+  }
+
+  // The space keeps it apart from what is typed or attached next.
+  function pastePaths(typed: string) {
+    term.paste(`${typed} `);
   }
 
   async function pickFiles() {
@@ -169,7 +174,7 @@
       } else if (!running) {
         say("The agent stopped before the files were attached");
       } else {
-        term.paste(r.typed);
+        pastePaths(r.typed);
         term.focus();
         const what = paths.length === 1 ? paths[0].split("/").pop() : `${paths.length} items`;
         const copy = r.folder ? " as a copy; later changes aren't shared" : "";
