@@ -10,6 +10,7 @@
 //! - `cat` (no args): echoes stdin
 //! - `echo ...`, `true`, `false`
 //! - `env`: the sandbox's environment
+//! - fortling's attachment script: keeps the archive ([`FakeDriver::attached`])
 //!
 //! Anything else exits 127.
 //!
@@ -66,12 +67,14 @@ struct State {
     tool_output: HashMap<String, String>,
     calls: Vec<Call>,
     exec_requests: Vec<(String, ExecRequest)>,
+    /// Attachment archives, as sent to the script's stdin.
+    attached: Vec<Vec<u8>>,
     next_id: u64,
 }
 
 pub struct FakeDriver {
     name: String,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
     isolation: Vec<Isolation>,
     proxy: Arc<Mutex<ProxyState>>,
 }
@@ -99,7 +102,7 @@ impl FakeDriver {
     pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),
-            state: Mutex::default(),
+            state: Arc::default(),
             isolation: vec![Isolation::Container],
             proxy: Arc::default(),
         }
@@ -118,6 +121,10 @@ impl FakeDriver {
     /// Every exec request, in order, with the sandbox name.
     pub fn exec_requests(&self) -> Vec<(String, ExecRequest)> {
         self.state.lock().unwrap().exec_requests.clone()
+    }
+
+    pub fn attached(&self) -> Vec<Vec<u8>> {
+        self.state.lock().unwrap().attached.clone()
     }
 
     pub fn clear_calls(&self) {
@@ -444,6 +451,23 @@ impl SandboxDriver for FakeDriver {
                 output: stream::iter(vec![Ok(ExecOutput::Stdout(Bytes::from(out)))]).boxed(),
                 control,
             });
+        }
+
+        // fortling's attachment script: keep the archive it would unpack.
+        if let ["sh", "-c", _, "fortling-attach", ..] = args.as_slice() {
+            let mut s = cat_session(control);
+            let state = self.state.clone();
+            let mut input = s.output;
+            s.output = stream::once(async move {
+                let mut tar = vec![];
+                while let Some(Ok(ExecOutput::Stdout(b))) = input.next().await {
+                    tar.extend_from_slice(&b);
+                }
+                state.lock().unwrap().attached.push(tar);
+                Ok(ExecOutput::Stdout(Bytes::new()))
+            })
+            .boxed();
+            return Ok(s);
         }
 
         // `cat` with no args: echo stdin back until EOF.

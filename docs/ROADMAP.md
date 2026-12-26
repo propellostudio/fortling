@@ -31,6 +31,8 @@ Contributions to any of these are welcome; please open an issue first.
 
 ## Product
 
+- [ ] **Copying files and images out of the sandbox** (the reverse of D74); their
+      content is untrusted.
 - [ ] **Other agents end to end:** test Codex, Gemini CLI and opencode the way
       Claude Code is tested, and add their account sign-in (they take API keys
       only today).
