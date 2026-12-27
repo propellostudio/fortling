@@ -28,7 +28,7 @@
   async function openTokenPage() {
     openError = null;
     try {
-      await backend.githubOpenTokenPage();
+      await backend.githubOpenTokenPage(status.repository);
     } catch (e) {
       openError = String(e);
     }
@@ -52,7 +52,7 @@
           <button type="button" class="btn" onclick={openTokenPage}>Create a token on GitHub ↗</button>
           {#if openError}<p class="error small">{openError}</p>{/if}
         </div>
-        <p>Give the fine-grained token:</p>
+        <p>The form opens filled in. Choose <strong>Only select repositories</strong>, then check that it has:</p>
         <ul>
           <li>Repository access: only <code>{status.repository}</code></li>
           <li>Contents, Pull requests, Issues: read and write</li>

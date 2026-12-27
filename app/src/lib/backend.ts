@@ -307,8 +307,8 @@ export interface Backend {
   authConnect(agent: string, credential: string, value: string | null): Promise<AgentAuthStatus>;
   /** `owner/name` of the project's github.com `origin` remote, if it has one. */
   githubOrigin(repo: string): Promise<string | null>;
-  /** Open GitHub's new fine-grained token page in the system browser. */
-  githubOpenTokenPage(): Promise<void>;
+  /** Open GitHub's token page in the system browser, filled in for `repository`. */
+  githubOpenTokenPage(repository: string): Promise<void>;
   githubStatus(repository: string): Promise<GithubStatus>;
   /** Store `value` (if given) and connect `repository`, or disconnect it. */
   githubConnect(repository: string, connected: boolean, value: string | null): Promise<GithubStatus>;
@@ -374,7 +374,7 @@ const tauriBackend: Backend = {
   authConnect: (agent, credential, value) =>
     invoke<AgentAuthStatus>("auth_connect", { agent, credential, value }),
   githubOrigin: (repo) => invoke<string | null>("github_origin", { repo }),
-  githubOpenTokenPage: () => invoke("github_open_token_page"),
+  githubOpenTokenPage: (repository) => invoke("github_open_token_page", { repository }),
   githubStatus: (repository) => invoke<GithubStatus>("github_status", { repository }),
   githubConnect: (repository, connected, value) =>
     invoke<GithubStatus>("github_connect", { repository, connected, value }),

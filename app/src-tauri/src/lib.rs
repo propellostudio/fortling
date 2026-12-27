@@ -650,13 +650,27 @@ async fn auth_list() -> Result<Vec<fortling_api::AgentAuthStatus>, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Where a fine-grained GitHub token is made.
-const GITHUB_TOKEN_PAGE: &str = "https://github.com/settings/personal-access-tokens/new";
+/// GitHub's new fine-grained token page, filled in for `repository`. GitHub
+/// cannot preselect the repository itself.
+fn github_token_page(repository: &str) -> Result<String, String> {
+    let (owner, name) = repository
+        .split_once('/')
+        .filter(|_| fortling_spec::model::valid_repository(repository))
+        .ok_or_else(|| format!("'{repository}' is not an owner/name repository"))?;
+    // GitHub allows 40 characters; repository names are ASCII.
+    let token: String = format!("fortling-{name}").chars().take(40).collect();
+    Ok(format!(
+        "https://github.com/settings/personal-access-tokens/new?name={token}&target_name={owner}\
+         &expires_in=30&contents=write&pull_requests=write&issues=write&actions=read"
+    ))
+}
 
-/// Open that page in the system browser. Takes no URL from the UI.
+/// Open that page in the system browser. The UI names only a repository.
 #[tauri::command]
-fn github_open_token_page() -> Result<(), String> {
-    let url = GITHUB_TOKEN_PAGE.parse().map_err(|e| format!("{e}"))?;
+fn github_open_token_page(repository: String) -> Result<(), String> {
+    let url = github_token_page(&repository)?
+        .parse()
+        .map_err(|e| format!("{e}"))?;
     preview::open_external(&url)
 }
 
@@ -1401,6 +1415,19 @@ mod tests {
                 .unwrap()
                 .contains("not a host name")
         );
+    }
+
+    #[test]
+    fn the_token_page_is_filled_in_for_the_repository() {
+        let url = github_token_page("octo/demo").unwrap();
+        assert!(
+            url.starts_with("https://github.com/settings/personal-access-tokens/new?"),
+            "{url}"
+        );
+        for want in ["name=fortling-demo&", "target_name=octo&", "contents=write"] {
+            assert!(url.contains(want), "{want}: {url}");
+        }
+        assert!(github_token_page("octo/demo&x=1").is_err());
     }
 
     fn sample() -> PathBuf {
