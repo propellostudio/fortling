@@ -612,7 +612,12 @@ impl Drop for RemoveSession {
             .args(["network", "rm", &format!("{id}-net")])
             .output();
         let _ = Command::new("docker")
-            .args(["volume", "rm", &format!("{id}-home"), &format!("{id}-cache")])
+            .args([
+                "volume",
+                "rm",
+                &format!("{id}-home"),
+                &format!("{id}-cache"),
+            ])
             .output();
     }
 }
