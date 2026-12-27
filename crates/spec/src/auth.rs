@@ -36,6 +36,51 @@ pub struct UserSettings {
     /// beyond those in the built-in catalog.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub approved_hosts: BTreeMap<String, Vec<String>>,
+    /// GitHub repositories (`owner/name`, lower case) the user connected.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub github: BTreeSet<String>,
+}
+
+/// The variable (and secret name) a GitHub token is injected as; `gh` reads it.
+pub const GITHUB_ENV: &str = "GH_TOKEN";
+
+/// The only hosts a GitHub token is ever sent to.
+pub const GITHUB_HOSTS: [&str; 2] = ["github.com", "api.github.com"];
+
+/// Where the token for `repository` is stored. GitHub names ignore case.
+pub fn github_keychain(repository: &str) -> String {
+    format!(
+        "keychain://fortling/github/{}",
+        repository.to_ascii_lowercase()
+    )
+}
+
+/// The merge layer for the repository the spec declares: GitHub's hosts and the
+/// user's token for it. `None` unless the user connected that repository.
+pub fn github_layer(repository: &str, user: User<'_>) -> Option<Value> {
+    if !crate::model::valid_repository(repository)
+        || !user
+            .settings
+            .github
+            .contains(&repository.to_ascii_lowercase())
+    {
+        return None;
+    }
+    let mut layer = json!({ "network": { "egress": { "allow+": GITHUB_HOSTS } } });
+    layer["secrets"] = json!({
+        GITHUB_ENV: { "from": github_keychain(repository), "hosts": GITHUB_HOSTS }
+    });
+    Some(layer)
+}
+
+/// Whether the resolved spec carries the user's token for its own repository
+/// (and not, say, a `GH_TOKEN` secret the repo defines itself).
+pub fn github_active(spec: &crate::ResolvedSpec) -> bool {
+    spec.github.repository.as_deref().is_some_and(|r| {
+        spec.secrets
+            .get(GITHUB_ENV)
+            .is_some_and(|s| s.from == github_keychain(r))
+    })
 }
 
 impl UserSettings {
@@ -160,6 +205,41 @@ mod tests {
         assert_eq!(unapproved("claude-code", user(&s)), None);
         s.auth.insert("claude-code".into(), "nonsense".into());
         assert_eq!(user_layer("claude-code", user(&s)), None);
+    }
+
+    #[test]
+    fn github_needs_both_the_declaration_and_the_connection() {
+        let declared = "version: 1\ngithub: { repository: Octo/Demo }\n";
+        let plain = "version: 1\n";
+        let mut s = UserSettings::default();
+        let resolve =
+            |text: &str, s: &UserSettings| crate::resolve_for(text, None, Some(user(s))).unwrap().1;
+        assert!(!github_active(&resolve(declared, &s)));
+        assert!(resolve(declared, &s).secrets.is_empty());
+        s.github.insert("octo/demo".into());
+        assert!(resolve(plain, &s).secrets.is_empty());
+        let spec = resolve(declared, &s);
+        assert!(github_active(&spec));
+        assert_eq!(spec.secrets[GITHUB_ENV].hosts, GITHUB_HOSTS);
+        assert_eq!(
+            spec.secrets[GITHUB_ENV].from,
+            "keychain://fortling/github/octo/demo"
+        );
+        // Without settings, the repo alone grants no token.
+        assert!(crate::resolve(declared, None).unwrap().1.secrets.is_empty());
+    }
+
+    #[test]
+    fn a_repo_gh_token_wins_over_the_connection() {
+        let mut s = UserSettings::default();
+        s.github.insert("octo/demo".into());
+        for text in [
+            "version: 1\ngithub: { repository: octo/demo }\nsecrets: { GH_TOKEN: { from: 'env://T', hosts: [github.com] } }\n",
+            "version: 1\ngithub: { repository: octo/demo }\nagent: { env: { GH_TOKEN: x } }\n",
+        ] {
+            let spec = crate::resolve_for(text, None, Some(user(&s))).unwrap().1;
+            assert!(!github_active(&spec), "{text}");
+        }
     }
 
     fn connected() -> UserSettings {

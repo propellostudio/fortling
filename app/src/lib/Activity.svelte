@@ -10,7 +10,15 @@
     repo,
     profile,
     onAllowed,
-  }: { session: string; repo: string; profile: string | null; onAllowed: () => void } = $props();
+    onGithub,
+  }: {
+    session: string;
+    repo: string;
+    profile: string | null;
+    onAllowed: () => void;
+    /** Set when the project's GitHub repository is not connected. */
+    onGithub?: () => void;
+  } = $props();
 
   const filters: [LogCategory | null, string][] = [
     [null, "All"],
@@ -165,7 +173,11 @@
             <span class="mono">{text(e)}</span>
             {#if e.rule && e.allowed === false}<span class="rule">{str(e, "rule")}</span>{/if}
           </span>
-          {#if host}<button class="btn small" onclick={() => allow(host)}>Allow this host…</button>{/if}
+          {#if onGithub && (host === "github.com" || host === "api.github.com")}
+            <button class="btn small" onclick={onGithub}>Connect GitHub…</button>
+          {:else if host}
+            <button class="btn small" onclick={() => allow(host)}>Allow this host…</button>
+          {/if}
         </div>
       {/each}
     </div>

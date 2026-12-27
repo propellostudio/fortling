@@ -19,6 +19,7 @@
     "network": { "$ref": "#/$defs/network" },
     "secrets": { "$ref": "#/$defs/secrets" },
     "preview": { "$ref": "#/$defs/preview" },
+    "github": { "$ref": "#/$defs/github" },
     "profiles": {
       "description": "Named overrides merged on top of the base spec when selected with --profile.",
       "type": "object",
@@ -194,6 +195,19 @@
       }
     },
 
+    "github": {
+      "description": "GitHub access for the agent. Each person connects their own token, kept in their keychain; naming a repository here needs their approval.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "description": "The repository on github.com, as owner/name.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]{1,100}$"
+        }
+      }
+    },
+
     "profile": {
       "description": "Overrides merged on top of the base spec. Cannot change version or preset, or nest profiles.",
       "type": "object",
@@ -204,7 +218,8 @@
         "workspace": { "$ref": "#/$defs/workspace" },
         "network": { "$ref": "#/$defs/network" },
         "secrets": { "$ref": "#/$defs/secrets" },
-        "preview": { "$ref": "#/$defs/preview" }
+        "preview": { "$ref": "#/$defs/preview" },
+        "github": { "$ref": "#/$defs/github" }
       }
     }
   }

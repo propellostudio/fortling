@@ -194,13 +194,19 @@ pub fn resolve_for(
             .as_str()
             .unwrap_or_default()
             .to_string();
-        if let Some(mut layer) = crate::auth::user_layer(&agent, user) {
-            // A secret the repo defines itself wins; the user layer only fills in.
-            if let (Some(mine), Some(repo)) = (
-                layer.get_mut("secrets").and_then(Value::as_object_mut),
-                value.get("secrets").and_then(Value::as_object),
-            ) {
-                mine.retain(|name, _| !repo.contains_key(name));
+        let repository = value["github"]["repository"].as_str().map(str::to_string);
+        let layers = [
+            crate::auth::user_layer(&agent, user),
+            repository.and_then(|r| crate::auth::github_layer(&r, user)),
+        ];
+        for mut layer in layers.into_iter().flatten() {
+            // A secret or variable the repo defines itself wins; the user layer
+            // only fills in.
+            if let Some(mine) = layer.get_mut("secrets").and_then(Value::as_object_mut) {
+                mine.retain(|name, _| {
+                    value["secrets"].get(name).is_none()
+                        && value["agent"]["env"].get(name).is_none()
+                });
             }
             merge_into(&mut value, &layer, &Layer::User, "", &mut origins)?;
         }

@@ -28,6 +28,7 @@ use fortling_secrets::{SecretRef, SecretStore, SecretValue};
 use fortling_spec::ResolvedSpec;
 use fortling_spec::auth::{self, User, UserSettings};
 use fortling_spec::catalog;
+use fortling_spec::model::valid_repository;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
@@ -917,20 +918,9 @@ impl Daemon {
             })?),
             None => None,
         };
-        let store = self.cfg.secrets.clone();
         if let Some(value) = update.value {
             let cred = cred.ok_or_else(|| anyhow!("a value needs a credential"))?;
-            let value = value.trim().to_string();
-            if value.is_empty() || value.len() > 8192 || value.chars().any(char::is_whitespace) {
-                bail!(
-                    "that does not look like a token or key (empty, too long, or contains spaces)"
-                );
-            }
-            let r: SecretRef = cred.keychain.parse()?;
-            if !matches!(r, SecretRef::Keychain { .. }) {
-                bail!("{} is not a keychain item", cred.keychain);
-            }
-            tokio::task::spawn_blocking(move || store.set(&r, &SecretValue::new(value))).await??;
+            self.store_value(&cred.keychain, &value).await?;
         }
         let mut settings = self.user_settings()?;
         match cred {
@@ -951,6 +941,70 @@ impl Daemon {
         })
         .await
         .map_err(Into::into)
+    }
+
+    /// Store a token or key a person pasted at `keychain`.
+    async fn store_value(&self, keychain: &str, value: &str) -> Result<()> {
+        let value = value.trim().to_string();
+        if value.is_empty() || value.len() > 8192 || value.chars().any(char::is_whitespace) {
+            bail!("that does not look like a token or key (empty, too long, or contains spaces)");
+        }
+        let r: SecretRef = keychain.parse()?;
+        if !matches!(r, SecretRef::Keychain { .. }) {
+            bail!("{keychain} is not a keychain item");
+        }
+        let store = self.cfg.secrets.clone();
+        tokio::task::spawn_blocking(move || store.set(&r, &SecretValue::new(value))).await??;
+        Ok(())
+    }
+
+    /// Whether `repository` is connected, and whether its token is stored.
+    pub async fn github(&self, repository: &str) -> Result<fortling_api::GithubStatus> {
+        if !valid_repository(repository) {
+            bail!("'{repository}' is not an owner/name repository");
+        }
+        let connected = self
+            .user_settings()?
+            .github
+            .contains(&repository.to_ascii_lowercase());
+        let r: SecretRef = auth::github_keychain(repository).parse()?;
+        let store = self.cfg.secrets.clone();
+        // Existence only: status must not read the token.
+        let stored = tokio::task::spawn_blocking(move || store.exists(&r).unwrap_or(false)).await?;
+        Ok(fortling_api::GithubStatus {
+            repository: repository.into(),
+            connected,
+            stored,
+        })
+    }
+
+    /// Connect or disconnect `repository`, storing a new token first if given.
+    /// Sessions pick it up at their next `up`.
+    pub async fn set_github(
+        &self,
+        repository: &str,
+        update: fortling_api::GithubUpdate,
+    ) -> Result<fortling_api::GithubStatus> {
+        let current = self.github(repository).await?;
+        let key = repository.to_ascii_lowercase();
+        if update.connected {
+            match &update.value {
+                Some(value) => {
+                    self.store_value(&auth::github_keychain(repository), value)
+                        .await?
+                }
+                None if !current.stored => bail!("no token is stored for {repository}"),
+                None => {}
+            }
+        }
+        let mut settings = self.user_settings()?;
+        if update.connected {
+            settings.github.insert(key);
+        } else {
+            settings.github.remove(&key);
+        }
+        self.save_settings(&settings)?;
+        self.github(repository).await
     }
 
     /// The driver for fortling's own tool runs and builds outside a session.

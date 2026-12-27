@@ -245,6 +245,9 @@ struct InitChoices {
     preset: Option<String>,
     image: Option<String>,
     allow: Option<Vec<String>>,
+    /// Name the repo's github.com repository in the file. Off unless chosen.
+    #[serde(default)]
+    github: Option<bool>,
     /// Edits made in Customize (the settings form), applied to the rendered
     /// file in order.
     #[serde(default)]
@@ -266,6 +269,8 @@ struct InitPreview {
     images: Vec<ImageChoice>,
     /// Stacks and frameworks found in the repo.
     detected: Vec<String>,
+    /// `owner/name` of a github.com `origin` remote, to offer GitHub access.
+    repository: Option<String>,
     /// Whether this host can have gVisor at all (macOS cannot, and runs the
     /// strict preset with container isolation).
     gvisor: bool,
@@ -322,6 +327,7 @@ fn init_render(dir: &std::path::Path, choices: InitChoices) -> Result<InitPrevie
         preset: choices.preset.unwrap_or(found.preset),
         image: choices.image.unwrap_or(found.image),
         allow: choices.allow.unwrap_or(found.allow),
+        github: choices.github.unwrap_or(found.github),
     }
     .checked()
     .map_err(|e| e.to_string())?;
@@ -352,6 +358,7 @@ fn init_render(dir: &std::path::Path, choices: InitChoices) -> Result<InitPrevie
             })
             .collect(),
         detected: detection.labels(),
+        repository: detection.github.clone(),
         gvisor: !cfg!(target_os = "macos"),
         agent: spec.agent.name,
         preset: file.preset,
@@ -362,6 +369,7 @@ fn init_render(dir: &std::path::Path, choices: InitChoices) -> Result<InitPrevie
             preset: Some(chosen.preset),
             image: Some(chosen.image),
             allow: Some(chosen.allow),
+            github: Some(chosen.github),
             changes: choices.changes,
         },
         text,
@@ -640,6 +648,45 @@ async fn auth_list() -> Result<Vec<fortling_api::AgentAuthStatus>, String> {
         .expect::<(), _>(fortling_client::Method::GET, "/v1/auth", None)
         .await
         .map_err(|e| format!("{e:#}"))
+}
+
+/// The user's GitHub connection for `repository` (`owner/name`).
+#[tauri::command]
+async fn github_status(repository: String) -> Result<fortling_api::GithubStatus, String> {
+    client()?
+        .expect::<(), _>(
+            fortling_client::Method::GET,
+            &github_path(&repository)?,
+            None,
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Connect or disconnect `repository`; a new token goes to the daemon, which
+/// writes it to the keychain. The value is never logged.
+#[tauri::command]
+async fn github_connect(
+    repository: String,
+    connected: bool,
+    value: Option<String>,
+) -> Result<fortling_api::GithubStatus, String> {
+    client()?
+        .expect(
+            fortling_client::Method::PUT,
+            &github_path(&repository)?,
+            Some(&fortling_api::GithubUpdate { connected, value }),
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Checked first: the name comes from agent.yaml and goes into a URL.
+fn github_path(repository: &str) -> Result<String, String> {
+    if !fortling_spec::model::valid_repository(repository) {
+        return Err(format!("'{repository}' is not an owner/name repository"));
+    }
+    Ok(format!("/v1/github/{repository}"))
 }
 
 /// Store a credential (the daemon writes it to the keychain) and use it for
@@ -1252,6 +1299,8 @@ pub fn run() {
             agent_update,
             auth_list,
             auth_connect,
+            github_status,
+            github_connect,
             resolve_spec,
             repo_check,
             init_preview,

@@ -258,6 +258,10 @@ pub fn build(
         }
     }
 
+    if fortling_spec::auth::github_active(spec) {
+        github_env(&mut env)?;
+    }
+
     let mut sandbox = SandboxSpec {
         helper_image: wants_previews(spec).then(|| host.helper_image.clone()),
         name: session.into(),
@@ -319,6 +323,35 @@ pub fn create_digest(s: &SandboxSpec) -> String {
         .take(16)
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Make `git` in the sandbox use the GitHub token through `gh`, and reach
+/// GitHub over HTTPS for SSH remotes. Set through the environment because
+/// `.git/config` is read-only there. Comes after any `GIT_CONFIG_*` pairs in
+/// `agent.env`.
+fn github_env(env: &mut BTreeMap<String, String>) -> Result<()> {
+    const HELPER: &str = "credential.https://github.com.helper";
+    const INSTEAD_OF: &str = "url.https://github.com/.insteadOf";
+    let mut n: usize = match env.get("GIT_CONFIG_COUNT") {
+        Some(v) => v
+            .parse()
+            .with_context(|| format!("agent.env GIT_CONFIG_COUNT '{v}' is not a number"))?,
+        None => 0,
+    };
+    for (key, value) in [
+        // An empty helper drops any configured before it.
+        (HELPER, ""),
+        (HELPER, "!gh auth git-credential"),
+        (INSTEAD_OF, "git@github.com:"),
+        (INSTEAD_OF, "ssh://git@github.com/"),
+    ] {
+        env.insert(format!("GIT_CONFIG_KEY_{n}"), key.into());
+        env.insert(format!("GIT_CONFIG_VALUE_{n}"), value.into());
+        n += 1;
+    }
+    env.insert("GIT_CONFIG_COUNT".into(), n.to_string());
+    env.insert("GH_NO_UPDATE_NOTIFIER".into(), "1".into());
+    Ok(())
 }
 
 fn expand(p: &str, base: &Path, home: Option<&Path>) -> PathBuf {
@@ -589,6 +622,21 @@ mod tests {
         assert_eq!(create_digest(&a), create_digest(&b));
         b.mounts.pop();
         assert_ne!(create_digest(&a), create_digest(&b));
+    }
+
+    #[test]
+    fn git_is_set_up_after_the_repos_own_config() {
+        let mut env = BTreeMap::from([
+            ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "user.name".to_string()),
+            ("GIT_CONFIG_VALUE_0".to_string(), "x".to_string()),
+        ]);
+        github_env(&mut env).unwrap();
+        assert_eq!(env["GIT_CONFIG_COUNT"], "5");
+        assert_eq!(env["GIT_CONFIG_KEY_0"], "user.name");
+        assert_eq!(env["GIT_CONFIG_VALUE_2"], "!gh auth git-credential");
+        env.insert("GIT_CONFIG_COUNT".into(), "many".into());
+        assert!(github_env(&mut env).is_err());
     }
 
     #[test]

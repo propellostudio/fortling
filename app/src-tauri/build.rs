@@ -12,6 +12,8 @@ fn main() {
             "agent_update",
             "auth_list",
             "auth_connect",
+            "github_status",
+            "github_connect",
             "resolve_spec",
             "repo_check",
             "init_preview",

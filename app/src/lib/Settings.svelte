@@ -27,6 +27,7 @@
     onSaved = () => {},
     onBack,
     onSignIn,
+    onGithub,
     signInKey = "",
   }: {
     repo: string;
@@ -37,6 +38,8 @@
     onBack: () => void;
     /** Opens Connect, where the agent sign-in is changed. */
     onSignIn?: () => void;
+    /** Opens Connect GitHub for the repository agent.yaml names. */
+    onGithub?: () => void;
     /** Changes when the sign-in does: the resolved view is read again (drafts stay). */
     signInKey?: string;
   } = $props();
@@ -66,8 +69,9 @@
     network: "Network",
     secrets: "Secrets",
     preview: "Previews",
+    github: "GitHub",
   };
-  const order = ["agent", "network", "workspace", "secrets", "runtime", "preview"];
+  const order = ["agent", "network", "workspace", "secrets", "github", "runtime", "preview"];
 
   async function load() {
     try {
@@ -393,7 +397,7 @@
             </div>
             <p class="origin">
               Sent only to {s.hosts.join(", ") || "no host"}. Your credential, not the project's, so it isn't saved
-              in agent.yaml{#if onSignIn} · <button class="linkbtn" onclick={onSignIn}>Change sign-in</button>{/if}
+              in agent.yaml{#if s.from.startsWith("keychain://fortling/github/")}{#if onGithub} · <button class="linkbtn" onclick={onGithub}>Change GitHub connection</button>{/if}{:else if onSignIn} · <button class="linkbtn" onclick={onSignIn}>Change sign-in</button>{/if}
             </p>
           </div>
         {/each}

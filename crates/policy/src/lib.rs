@@ -211,6 +211,24 @@ pub fn diff(old: &ResolvedSpec, new: &ResolvedSpec) -> Vec<Change> {
         Direction::Tighten,
     );
 
+    // GitHub: naming a repository lets the user's token for it be used.
+    if old.github != new.github {
+        match &new.github.repository {
+            Some(r) => add(
+                &mut out,
+                "github.repository",
+                format!("your GitHub token for {r} can be used"),
+                Direction::Widen,
+            ),
+            None => add(
+                &mut out,
+                "github.repository",
+                "removed".into(),
+                Direction::Tighten,
+            ),
+        }
+    }
+
     // Network.
     let (oe, ne) = (&old.network.egress, &new.network.egress);
     if oe.default != ne.default {
@@ -466,6 +484,20 @@ mod tests {
             vec![("secrets.K.inject.body".into(), Direction::Widen)]
         );
         assert!(needs_approval(&diff(&one, &other)));
+    }
+
+    #[test]
+    fn github_widens_when_named_or_changed() {
+        let none = spec("version: 1\n");
+        let one = spec("version: 1\ngithub: { repository: octo/one }\n");
+        let two = spec("version: 1\ngithub: { repository: octo/two }\n");
+        let field = "github.repository".to_string();
+        assert_eq!(
+            dirs(&diff(&none, &one)),
+            [(field.clone(), Direction::Widen)]
+        );
+        assert_eq!(dirs(&diff(&one, &two)), [(field.clone(), Direction::Widen)]);
+        assert_eq!(dirs(&diff(&one, &none)), [(field, Direction::Tighten)]);
     }
 
     #[test]

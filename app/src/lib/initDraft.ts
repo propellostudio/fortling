@@ -9,6 +9,8 @@ export interface InitChoices {
   image: string;
   /** network.egress.allow */
   allow: string[];
+  /** Name the repo's github.com repository under `github:`. */
+  github: boolean;
   /** Customize's edits, applied in order after the choices above. */
   changes: FieldChange[];
 }
@@ -23,6 +25,7 @@ const decides: Record<keyof InitChoice, string[]> = {
   preset: ["preset"],
   image: ["runtime", "image"],
   allow: ["network", "egress", "allow"],
+  github: ["github", "repository"],
 };
 
 /** `choice` made in the dialog: it replaces Customize's edits of the same field. */

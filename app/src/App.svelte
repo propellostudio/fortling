@@ -6,6 +6,7 @@
   import {
     backend,
     type AgentAuthStatus,
+    type GithubStatus,
     type Change,
     type DaemonStatus,
     type InitPreview,
@@ -18,6 +19,7 @@
   import Activity from "./lib/Activity.svelte";
   import ApproveSheet from "./lib/ApproveSheet.svelte";
   import ConnectSheet from "./lib/ConnectSheet.svelte";
+  import GitHubSheet from "./lib/GitHubSheet.svelte";
   import InitSheet from "./lib/InitSheet.svelte";
   import { choose, customize, type InitChoices } from "./lib/initDraft";
   import { pendingNotice } from "./lib/pending";
@@ -48,6 +50,12 @@
   let auth = $state<AgentAuthStatus | null>(null);
   let connecting = $state(false);
   let connectInitial = $state("");
+  // The GitHub connection of the repository agent.yaml names.
+  let github = $state<GithubStatus | null>(null);
+  /** The sheet is open; "start": Start is waiting for it. */
+  let githubSheet = $state<"start" | "edit" | null>(null);
+  /** Repositories the person chose to go without, until the app closes. */
+  const githubSkipped = new Set<string>();
   // A repo without agent.yaml: the starter `fortling init` would write, for review.
   let init = $state<InitPreview | null>(null);
   /** The draft is open in the settings form (Customize). */
@@ -199,6 +207,8 @@
     notes = [];
     approval = null;
     connecting = false;
+    github = null;
+    githubSheet = null;
     init = null;
     customizing = false;
     specGone = false;
@@ -231,7 +241,7 @@
       return;
     }
     view = await backend.resolveSpec(repo, profile || null).catch(() => null);
-    await loadProfiles();
+    await Promise.all([loadGithub(), loadProfiles()]);
     if (session) notes = [...notes.filter((n) => !n.startsWith("agent.yaml saved")), "agent.yaml saved: click Start to apply"];
   }
 
@@ -259,6 +269,47 @@
     if (repoManaged || selected?.stored) return true;
     openConnect();
     return false;
+  }
+
+  async function loadGithub() {
+    const declared = (view?.value as { github?: { repository?: string } } | undefined)?.github?.repository;
+    github = declared ? await backend.githubStatus(declared).catch(() => null) : null;
+  }
+
+  /** agent.yaml names a repository the person has not connected (or skipped). */
+  function githubWanted(): boolean {
+    if (!github || !view || (github.connected && github.stored)) return false;
+    // A repo that provides GH_TOKEN itself manages it.
+    const own = view.origins["/secrets/GH_TOKEN/from"] ?? view.origins["/agent/env/GH_TOKEN"];
+    if (own && own.layer.kind !== "user") return false;
+    return !githubSkipped.has(github.repository);
+  }
+
+  async function setGithub(connected: boolean, value: string | null) {
+    if (!github) return;
+    const then = githubSheet;
+    loading = true;
+    error = null;
+    try {
+      github = await backend.githubConnect(github.repository, connected, value);
+      githubSheet = null;
+      if (!connected) githubSkipped.add(github.repository);
+    } catch (err) {
+      error = String(err);
+      return;
+    } finally {
+      loading = false;
+    }
+    if (then === "start") await start(null);
+    else await afterSaved();
+  }
+
+  async function skipGithub() {
+    const then = githubSheet;
+    githubSheet = null;
+    if (!github) return;
+    githubSkipped.add(github.repository);
+    if (then === "start") await start(null);
   }
 
   function openConnect() {
@@ -335,6 +386,7 @@
     error = null;
     approval = null;
     connecting = false;
+    githubSheet = null;
     init = null;
     customizing = false;
     specGone = false;
@@ -354,13 +406,16 @@
         // Offer the starter agent.yaml; declining closes the project.
         view = null;
         auth = null;
+        github = null;
         profile = "";
         profiles = [];
         init = await backend.initPreview(repo, {});
         return;
       }
       view = await backend.resolveSpec(repo, profile || null);
-      await Promise.all([loadAuth(), loadProfiles()]);
+      await Promise.all([loadAuth(), loadGithub(), loadProfiles()]);
+      // Offered on opening too; nothing starts from here (D59).
+      if (githubWanted()) githubSheet = "edit";
       backend.projectOpened(c.dir, profile || null).catch(() => {});
       // Already running in the daemon (started earlier): show it.
       if (!session) {
@@ -454,6 +509,11 @@
     try {
       view = await backend.resolveSpec(repo, p).catch(() => null);
       if (!(await checkAuth())) return;
+      await loadGithub();
+      if (githubWanted()) {
+        githubSheet = "start";
+        return;
+      }
       const r = await backend.openRepo(repo, p, approve);
       if (r.kind === "noSpec") {
         await offerSpec();
@@ -618,7 +678,8 @@
       onSaved={afterSaved}
       onBack={() => (page = "session")}
       onSignIn={auth ? openConnect : undefined}
-      signInKey={auth ? `${auth.selected ?? ""}:${auth.credentials.map((c) => c.stored).join(",")}` : ""}
+      onGithub={github ? () => (githubSheet = "edit") : undefined}
+      signInKey={`${auth?.selected ?? ""}:${auth?.credentials.map((c) => c.stored).join(",") ?? ""}:${github?.connected ?? ""}`}
     />
   {:else}
     <main>
@@ -669,7 +730,13 @@
         {#if drawer === "activity"}
           {#if session}
             {#key session.id}
-              <Activity session={session.id} {repo} profile={profile || null} onAllowed={afterSaved} />
+              <Activity
+                session={session.id}
+                {repo}
+                profile={profile || null}
+                onAllowed={afterSaved}
+                onGithub={github && !github.connected ? () => (githubSheet = "edit") : undefined}
+              />
             {/key}
           {:else}
             <p class="muted pad">Start the agent to see what it does: commands, file changes, network requests.</p>
@@ -710,6 +777,16 @@
     busy={loading}
     onConnect={connect}
     onCancel={() => (connecting = false)}
+  />
+{:else if githubSheet && github}
+  <GitHubSheet
+    status={github}
+    restart={!!session && running}
+    busy={loading}
+    skipLabel={githubSheet === "start" ? "Start without GitHub" : "Not now"}
+    onConnect={(value) => setGithub(true, value)}
+    onDisconnect={() => setGithub(false, null)}
+    onSkip={skipGithub}
   />
 {:else if approval}
   <ApproveSheet

@@ -20,6 +20,38 @@ pub struct ResolvedSpec {
     #[serde(default)]
     pub secrets: IndexMap<String, Secret>,
     pub preview: Preview,
+    #[serde(default, skip_serializing_if = "Github::is_unset")]
+    pub github: Github,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Github {
+    /// `owner/name` on github.com.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+}
+
+impl Github {
+    pub fn is_unset(&self) -> bool {
+        self.repository.is_none()
+    }
+}
+
+/// Whether `s` is an `owner/name` repository on github.com. The value goes into a
+/// keychain reference and a URL path, so it is checked strictly.
+pub fn valid_repository(s: &str) -> bool {
+    let Some((owner, name)) = s.split_once('/') else {
+        return false;
+    };
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    (1..=39).contains(&owner.len())
+        && owner.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && owner.chars().all(word)
+        && (1..=100).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && name.chars().all(|c| word(c) || c == '.')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +226,13 @@ impl ResolvedSpec {
             return Err(Error::Invalid(
                 "agent 'custom' requires agent.command".into(),
             ));
+        }
+        if let Some(r) = &self.github.repository
+            && !valid_repository(r)
+        {
+            return Err(Error::Invalid(format!(
+                "github.repository '{r}' is not an owner/name repository"
+            )));
         }
         let deny = self.network.egress.default == EgressDefault::Deny;
         for (name, s) in &self.secrets {

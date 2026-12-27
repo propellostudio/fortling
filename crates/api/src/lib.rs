@@ -15,6 +15,8 @@
 //! | POST   | /v1/sessions/{id}/attachments | tar archive → `Vec<`[`attach::Attachment`]`>` |
 //! | GET    | /v1/auth                      | → `Vec<`[`AgentAuthStatus`]`>` |
 //! | PUT    | /v1/auth/{agent}              | [`AuthUpdate`] → [`AgentAuthStatus`] |
+//! | GET    | /v1/github/{owner}/{repo}     | → [`GithubStatus`] |
+//! | PUT    | /v1/github/{owner}/{repo}     | [`GithubUpdate`] → [`GithubStatus`] |
 //! | GET    | /v1/agents                    | → `Vec<`[`AgentInfo`]`>` (`?latest=1` asks npm) |
 //! | POST   | /v1/agents/{name}/update      | [`AgentUpdate`] → [`AgentUpdated`] (builds; minutes) |
 //! | GET    | /v1/sessions/{id}/previews    | → `Vec<`[`Preview`]`>`     |
@@ -116,6 +118,25 @@ pub struct AgentAuthStatus {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuthUpdate {
     pub credential: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// The user's GitHub connection for one repository
+/// (`GET /v1/github/{owner}/{repo}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubStatus {
+    pub repository: String,
+    pub connected: bool,
+    /// A token is in the keychain (it stays there after disconnecting).
+    pub stored: bool,
+}
+
+/// Body of `PUT /v1/github/{owner}/{repo}`. `value`, if given when connecting,
+/// is stored first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GithubUpdate {
+    pub connected: bool,
     #[serde(default)]
     pub value: Option<String>,
 }

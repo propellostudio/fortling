@@ -224,6 +224,15 @@ fortling daemon stop | restart                      # the background daemon (sta
 The full list, by milestone, is in [docs/DECISIONS.md](docs/DECISIONS.md), and
 what's planned next in [docs/ROADMAP.md](docs/ROADMAP.md).
 
+## GitHub
+
+To let an agent push and open pull requests, use **Connect GitHub** in the app:
+when creating `agent.yaml`, or by naming the repository in Settings. It takes a
+fine-grained token limited to that repository (Contents, Pull requests and
+Issues read and write, Actions read), kept in your keychain. The sandbox sees
+only a placeholder. Contents access includes pushing to the default branch and
+creating tags, so protect those with GitHub rulesets.
+
 ## Contributing
 
 Contributions are welcome. For anything large, open an issue first so we can

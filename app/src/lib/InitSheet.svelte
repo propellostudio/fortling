@@ -161,6 +161,21 @@
           <span class="hint">The agent's own hosts are added when you sign in.</span>
         </div>
 
+        {#if init.repository}
+          <label class="github">
+            <input
+              type="checkbox"
+              checked={init.choices.github}
+              onchange={(e) => onChoose({ github: e.currentTarget.checked })}
+              disabled={busy}
+            />
+            <span>
+              Connect GitHub
+              <span class="hint">Lets the agent push and open pull requests in {init.repository}.</span>
+            </span>
+          </label>
+        {/if}
+
         <h2 class="eyebrow">What the sandbox gets</h2>
         <AccessSummary value={init.resolved.value} variant="list" />
         <p class="muted small">
@@ -229,6 +244,13 @@
   .choice input {
     height: 40px;
     font-weight: 400;
+  }
+  .github {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    font-size: 13px;
+    font-weight: 500;
   }
   .hint {
     display: block;

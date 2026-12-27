@@ -164,14 +164,48 @@ pub struct Resolved {
     pub agent_version: Option<String>,
 }
 
+/// The `gh` release installed for projects that name a GitHub repository, with
+/// the SHA-256 of its archives from the release's checksums file. Update all
+/// three together.
+const GH_VERSION: &str = "2.108.0";
+const GH_SHA256_AMD64: &str = "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e";
+const GH_SHA256_ARM64: &str = "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02";
+
+/// The layer adding `gh` on top of the local image `from`.
+pub fn gh_build(from: &str) -> BuildRequest {
+    let dockerfile = format!(
+        "FROM {from}\n\
+         RUN set -eu; arch=\"$(dpkg --print-architecture)\"; \\\n \
+         case \"$arch\" in amd64) sum={GH_SHA256_AMD64} ;; arm64) sum={GH_SHA256_ARM64} ;; \\\n \
+         *) echo \"gh: unsupported architecture $arch\" >&2; exit 1 ;; esac; \\\n \
+         dir=\"gh_{GH_VERSION}_linux_$arch\"; \\\n \
+         curl -fsSL -o /tmp/gh.tar.gz \"https://github.com/cli/cli/releases/download/v{GH_VERSION}/$dir.tar.gz\"; \\\n \
+         echo \"$sum  /tmp/gh.tar.gz\" | sha256sum -c -; \\\n \
+         tar -xzf /tmp/gh.tar.gz -C /tmp; \\\n \
+         install -m 0755 \"/tmp/$dir/bin/gh\" /usr/local/bin/gh; \\\n \
+         rm -rf /tmp/gh.tar.gz \"/tmp/$dir\"; \\\n \
+         gh --version\n"
+    );
+    BuildRequest {
+        tag: format!("fortling-gh:{GH_VERSION}-{}", short_hash(&dockerfile, 6)),
+        dockerfile,
+        labels: BTreeMap::new(),
+        files: vec![],
+    }
+}
+
 /// The parts of a spec (and the catalog) that decide its image.
 pub fn key(spec: &ResolvedSpec, catalog: &Catalog) -> String {
     let cli = catalog
         .agent(&spec.agent.name)
         .map(|a| format!("{}|{}", a.npm, a.bin))
         .unwrap_or_default();
+    let gh = match spec.github.is_unset() {
+        true => "",
+        false => "|gh",
+    };
     format!(
-        "{}|{}|{}|{cli}",
+        "{}|{}|{}|{cli}{gh}",
         spec.runtime.image,
         spec.agent.name,
         spec.agent.version.as_deref().unwrap_or("")
@@ -243,9 +277,42 @@ pub async fn latest(driver: &dyn SandboxDriver, base: &str, agent: &Agent) -> Re
     Ok(v)
 }
 
-/// Make sure the image for `spec` exists (building the catalog image and agent
-/// layer as needed) and say which it is. `actions` gets what was built.
+/// Make sure the image for `spec` exists (building the catalog image, agent
+/// layer and `gh` layer as needed) and say which it is. `actions` gets what was
+/// built.
 pub async fn resolve(
+    driver: &dyn SandboxDriver,
+    spec: &ResolvedSpec,
+    catalog: &Catalog,
+    versions: &Versions,
+    actions: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Result<Resolved> {
+    let mut image = resolve_agent(driver, spec, catalog, versions, actions, warnings).await?;
+    if spec.github.is_unset() {
+        return Ok(image);
+    }
+    if !image.local {
+        warnings.push(format!(
+            "runtime.image '{}' is not from the catalog: fortling does not install gh in it, \
+             and git there needs gh to use your GitHub token",
+            image.image
+        ));
+        return Ok(image);
+    }
+    let req = gh_build(&image.image);
+    if driver
+        .build_image(&req)
+        .await
+        .with_context(|| format!("installing gh {GH_VERSION}"))?
+    {
+        actions.push(format!("installed gh {GH_VERSION}"));
+    }
+    image.image = req.tag;
+    Ok(image)
+}
+
+async fn resolve_agent(
     driver: &dyn SandboxDriver,
     spec: &ResolvedSpec,
     catalog: &Catalog,
@@ -317,6 +384,24 @@ pub async fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gh_is_pinned_and_checked() {
+        let r = gh_build("fortling-base-node-24:abc");
+        assert!(r.dockerfile.starts_with("FROM fortling-base-node-24:abc\n"));
+        for want in [
+            GH_VERSION,
+            GH_SHA256_AMD64,
+            GH_SHA256_ARM64,
+            "sha256sum -c -",
+        ] {
+            assert!(r.dockerfile.contains(want), "{want}: {}", r.dockerfile);
+        }
+        for sum in [GH_SHA256_AMD64, GH_SHA256_ARM64] {
+            assert_eq!(sum.len(), 64);
+        }
+        assert_ne!(r.tag, gh_build("fortling-base-go-1.25:abc").tag);
+    }
 
     #[test]
     fn versions_are_exact() {
