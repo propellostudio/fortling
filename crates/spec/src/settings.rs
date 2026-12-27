@@ -601,6 +601,22 @@ mod tests {
     }
 
     #[test]
+    fn a_github_repository_can_be_added_and_removed() {
+        let change = |value: Option<&str>| Change {
+            path: vec!["github".into(), "repository".into()],
+            value: value.map(Value::from),
+        };
+        let repository = |text: &str| {
+            let spec = crate::resolve(text, None).unwrap().1;
+            spec.github.repository
+        };
+        let added = apply("version: 1\n", &[change(Some("octo/demo"))]).unwrap();
+        assert_eq!(repository(&added).as_deref(), Some("octo/demo"));
+        let removed = apply(&added, &[change(None)]).unwrap();
+        assert_eq!(repository(&removed), None);
+    }
+
+    #[test]
     fn scalars_keep_their_comments() {
         let t = template();
         let after = apply(&t, &[set("preset", json!("strict"))]).unwrap();

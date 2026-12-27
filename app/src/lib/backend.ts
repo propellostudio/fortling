@@ -173,6 +173,14 @@ export interface RepoCheck {
   hasSpec: boolean;
 }
 
+/** The user's GitHub connection for one repository (daemon API shape). */
+export interface GithubStatus {
+  repository: string;
+  connected: boolean;
+  /** A token is in the keychain. */
+  stored: boolean;
+}
+
 /** The starter agent.yaml for a repo without one, for review. */
 export interface InitPreview {
   /** Send back to change a choice or save. */
@@ -188,6 +196,8 @@ export interface InitPreview {
   images: { image: string; label: string; marker: string | null }[];
   /** Stacks and frameworks found in the repo. */
   detected: string[];
+  /** `owner/name` of a github.com `origin` remote, to offer GitHub access. */
+  repository: string | null;
   /** Whether this host can have gVisor (macOS cannot). */
   gvisor: boolean;
   text: string;
@@ -295,6 +305,13 @@ export interface Backend {
   authList(): Promise<AgentAuthStatus[]>;
   /** Store `value` (if given) in the keychain and use `credential` for `agent`. */
   authConnect(agent: string, credential: string, value: string | null): Promise<AgentAuthStatus>;
+  /** `owner/name` of the project's github.com `origin` remote, if it has one. */
+  githubOrigin(repo: string): Promise<string | null>;
+  /** Open GitHub's token page in the system browser, filled in for `repository`. */
+  githubOpenTokenPage(repository: string): Promise<void>;
+  githubStatus(repository: string): Promise<GithubStatus>;
+  /** Store `value` (if given) and connect `repository`, or disconnect it. */
+  githubConnect(repository: string, connected: boolean, value: string | null): Promise<GithubStatus>;
   previewList(session: string): Promise<PreviewList>;
   previewSetRewrite(session: string, port: number, rewriteHost: boolean): Promise<Preview>;
   /** Show a preview URL in the isolated preview webview, placed at `bounds`. */
@@ -356,6 +373,11 @@ const tauriBackend: Backend = {
   authList: () => invoke<AgentAuthStatus[]>("auth_list"),
   authConnect: (agent, credential, value) =>
     invoke<AgentAuthStatus>("auth_connect", { agent, credential, value }),
+  githubOrigin: (repo) => invoke<string | null>("github_origin", { repo }),
+  githubOpenTokenPage: (repository) => invoke("github_open_token_page", { repository }),
+  githubStatus: (repository) => invoke<GithubStatus>("github_status", { repository }),
+  githubConnect: (repository, connected, value) =>
+    invoke<GithubStatus>("github_connect", { repository, connected, value }),
   previewList: (session) => invoke<PreviewList>("preview_list", { session }),
   previewSetRewrite: (session, port, rewriteHost) =>
     invoke<Preview>("preview_set_rewrite", { session, port, rewriteHost }),
@@ -404,6 +426,10 @@ const unavailable: Backend = {
   agentUpdate: noBackend,
   authList: noBackend,
   authConnect: noBackend,
+  githubOrigin: noBackend,
+  githubOpenTokenPage: noBackend,
+  githubStatus: noBackend,
+  githubConnect: noBackend,
   previewList: noBackend,
   previewSetRewrite: noBackend,
   previewShow: noBackend,

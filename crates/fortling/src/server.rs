@@ -44,6 +44,7 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/agents", get(agents))
         .route("/v1/auth", get(auth))
         .route("/v1/auth/{agent}", put(set_auth))
+        .route("/v1/github/{owner}/{repo}", get(github).put(set_github))
         .route("/v1/agents/{name}/update", post(update_agent))
         .route("/v1/sessions/{id}/exec", get(exec_ws))
         .route("/v1/sessions/{id}/agent", get(agent_ws))
@@ -146,6 +147,27 @@ async fn set_auth(
     Json(body): Json<fortling_api::AuthUpdate>,
 ) -> Response {
     match d.set_auth(&agent, body).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn github(
+    State(d): State<AppState>,
+    UrlPath((owner, repo)): UrlPath<(String, String)>,
+) -> Response {
+    match d.github(&format!("{owner}/{repo}")).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn set_github(
+    State(d): State<AppState>,
+    UrlPath((owner, repo)): UrlPath<(String, String)>,
+    Json(body): Json<fortling_api::GithubUpdate>,
+) -> Response {
+    match d.set_github(&format!("{owner}/{repo}"), body).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }

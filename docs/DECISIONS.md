@@ -1269,3 +1269,38 @@ taken: it opens the terminal).
   Attach button opens the file picker; folders are dropped or pasted.
 
 Not yet: copying out of the sandbox.
+
+## D75. GitHub access: a per-repository token the user connects
+
+`agent.yaml` may name one repository (`github: { repository: owner/name }`).
+Each user connects a token for it, kept in their keychain under
+`fortling/github/<owner>/<name>`, and fortling adds it as the `GH_TOKEN` secret,
+bound to `github.com` and `api.github.com`. Naming or changing the repository
+widens access, so it needs approval, unlike the agent's own sign-in (D49). git
+is configured through the environment (`.git/config` is read-only): it uses
+`gh auth git-credential` and rewrites SSH remotes to HTTPS. A `GH_TOKEN` the
+repo defines itself wins.
+
+Projects that name a repository get `gh` as an image layer: a pinned release,
+checked against the SHA-256 from its checksums file, downloaded during the image
+build and never inside a sandbox. Images outside the catalog get a warning
+instead.
+
+The app never asks anyone to type the repository: it offers the project's
+github.com `origin` remote, and writes the line when the person connects.
+Disconnecting removes only that person's use of their token; the line, which a
+team shares, stays until removed from the project.
+
+Rejected: SSH keys or agent forwarding (they reach everything the key reaches,
+and the proxy does not carry SSH); taking the repository from the git remote
+(approval would not be bound to it). Sign-in through a GitHub App is left for
+later.
+
+## D76. Saving replaces a keychain item this build cannot read
+
+macOS ties permission to read an item to the program that saved it, and
+development builds change with every rebuild. The `keyring` library updates an
+item only after reading it and otherwise adds one, so saving over an item it was
+refused failed with "already exists", leaving no way to enter a new token. On
+that error the store deletes the item (which does not read it) and adds it
+again. Only a person saving a value takes this path.

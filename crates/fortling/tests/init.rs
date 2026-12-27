@@ -7,6 +7,8 @@ fn fortling(args: &[&str], cwd: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fortling"))
         .args(args)
         .current_dir(cwd)
+        // Not the developer's own sign-in and settings.
+        .env("FORTLING_STATE_DIR", cwd.join("no-state"))
         .output()
         .unwrap()
 }

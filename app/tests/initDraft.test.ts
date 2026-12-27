@@ -8,6 +8,7 @@ const base: InitChoices = {
   preset: "standard",
   image: "base/node-24",
   allow: ["registry.npmjs.org"],
+  github: false,
   changes: [],
 };
 const memory = { path: ["runtime", "resources", "memory"], value: "8Gi" };

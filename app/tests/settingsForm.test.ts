@@ -37,7 +37,7 @@ test("fields follow the schema", () => {
   const fs = buildFields(schema, file, null);
   assert.deepEqual(
     fs.map((f) => f.label),
-    ["preset", "agent", "runtime", "workspace", "network", "secrets", "preview"],
+    ["preset", "agent", "runtime", "workspace", "network", "secrets", "preview", "github"],
   );
   assert.equal(find(fs, "preset").kind, "enum");
   assert.deepEqual(find(fs, "runtime", "isolation").options, ["container", "gvisor"]);
