@@ -727,12 +727,15 @@ github: { repository: octo/demo }
     let git = in_sandbox(&id, &["git", "ls-remote", "git@github.com:octo/demo.git"]);
     assert!(!git.contains(GITHUB_TOKEN), "{git}");
 
-    // Another allowed host gets only the placeholder.
-    let other = "fetch('https://echo.fortling.test/other', \
+    // Another allowed host gets only the placeholder. No secret is bound to it,
+    // so it is tunnelled, and the sandbox does not trust its test certificate.
+    let other = "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; \
+                 fetch('https://echo.fortling.test/other', \
                  {headers: {authorization: 'token ' + process.env.GH_TOKEN}})\
                  .then(r => r.text()).then(console.log)";
     let out = in_sandbox(&id, &["node", "-e", other]);
     assert!(!out.contains(GITHUB_TOKEN), "{out}");
+    assert!(out.contains(&format!("echo:token {ph}")), "{out}");
 
     let seen = upstream.seen();
     let api = seen
