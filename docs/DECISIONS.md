@@ -1295,3 +1295,12 @@ Rejected: SSH keys or agent forwarding (they reach everything the key reaches,
 and the proxy does not carry SSH); taking the repository from the git remote
 (approval would not be bound to it). Sign-in through a GitHub App is left for
 later.
+
+## D76. Saving replaces a keychain item this build cannot read
+
+macOS ties permission to read an item to the program that saved it, and
+development builds change with every rebuild. The `keyring` library updates an
+item only after reading it and otherwise adds one, so saving over an item it was
+refused failed with "already exists", leaving no way to enter a new token. On
+that error the store deletes the item (which does not read it) and adds it
+again. Only a person saving a value takes this path.

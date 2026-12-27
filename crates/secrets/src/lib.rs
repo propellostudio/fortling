@@ -152,9 +152,39 @@ mod keychain {
             keyring::Error::NoEntry => SecretError::NotFound(r.to_string()),
             e => SecretError::Unavailable {
                 uri: r.to_string(),
-                reason: e.to_string(),
+                reason: reason(&e),
             },
         }
+    }
+
+    /// The macOS status code behind a keyring error.
+    #[cfg(target_os = "macos")]
+    fn os_status(e: &keyring::Error) -> Option<i32> {
+        match e {
+            keyring::Error::PlatformFailure(e) => e
+                .downcast_ref::<security_framework::base::Error>()
+                .map(|e| e.code()),
+            _ => None,
+        }
+    }
+
+    /// macOS reports a refused read (errSecAuthFailed) as a wrong user name or
+    /// passphrase, so say what to do about it.
+    #[cfg(target_os = "macos")]
+    fn reason(e: &keyring::Error) -> String {
+        const AUTH_FAILED: i32 = -25293; // errSecAuthFailed
+        if os_status(e) == Some(AUTH_FAILED) {
+            return format!(
+                "macOS refused access to this item ({e}). Run `fortling daemon restart` \
+                 and allow access when asked, or save the token or key again to replace it"
+            );
+        }
+        e.to_string()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reason(e: &keyring::Error) -> String {
+        e.to_string()
     }
 
     pub fn get(r: &SecretRef, service: &str, account: &str) -> Result<SecretValue, SecretError> {
@@ -170,38 +200,77 @@ mod keychain {
         account: &str,
         v: &SecretValue,
     ) -> Result<(), SecretError> {
-        entry(r, service, account)?
-            .set_password(v.expose())
-            .map_err(|e| unavailable(r, e))
+        let entry = entry(r, service, account)?;
+        let stored = entry.set_password(v.expose());
+        // keyring updates an item only if it can read it first, and otherwise
+        // adds one. An item this build may not read (saved by an earlier build,
+        // say) therefore fails as a duplicate: replace it.
+        #[cfg(target_os = "macos")]
+        let stored = match stored {
+            Err(e) if os_status(&e) == Some(DUPLICATE_ITEM) => {
+                delete(r, service, account)?;
+                entry.set_password(v.expose())
+            }
+            other => other,
+        };
+        stored.map_err(|e| unavailable(r, e))
     }
 
-    /// macOS: a search for the generic password's attributes only, in the
-    /// login keychain (where keyring stores it). Without `kSecReturnData` the
-    /// keychain does not check the item's access list, so this never shows
-    /// the "wants to use your confidential information" prompt.
     #[cfg(target_os = "macos")]
-    pub fn exists(r: &SecretRef, service: &str, account: &str) -> Result<bool, SecretError> {
-        use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+    const DUPLICATE_ITEM: i32 = -25299; // errSecDuplicateItem
+
+    /// A search for one item in the login keychain, where keyring stores it.
+    #[cfg(target_os = "macos")]
+    fn search(
+        service: &str,
+        account: &str,
+    ) -> Result<security_framework::item::ItemSearchOptions, security_framework::base::Error> {
+        use security_framework::item::{ItemClass, ItemSearchOptions};
         use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
-        const NOT_FOUND: i32 = -25300; // errSecItemNotFound
-        let fail = |e: security_framework::base::Error| SecretError::Unavailable {
-            uri: r.to_string(),
-            reason: e.to_string(),
-        };
-        let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User).map_err(fail)?;
-        let found = ItemSearchOptions::new()
+        let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User)?;
+        let mut search = ItemSearchOptions::new();
+        search
             .class(ItemClass::generic_password())
             .keychains(&[keychain])
             .service(service)
-            .account(account)
-            .load_attributes(true)
-            .load_data(false)
-            .limit(Limit::Max(1))
-            .search();
+            .account(account);
+        Ok(search)
+    }
+
+    /// Delete an item without reading its value.
+    #[cfg(target_os = "macos")]
+    fn delete(r: &SecretRef, service: &str, account: &str) -> Result<(), SecretError> {
+        search(service, account)
+            .and_then(|s| s.delete())
+            .map_err(|e| SecretError::Unavailable {
+                uri: r.to_string(),
+                reason: format!(
+                    "could not replace the stored item ({e}); delete it in Keychain Access \
+                     and save again"
+                ),
+            })
+    }
+
+    /// macOS: a search for the generic password's attributes only. Without
+    /// `kSecReturnData` the keychain does not check the item's access list, so
+    /// this never shows the "wants to use your confidential information" prompt.
+    #[cfg(target_os = "macos")]
+    pub fn exists(r: &SecretRef, service: &str, account: &str) -> Result<bool, SecretError> {
+        use security_framework::item::Limit;
+        const NOT_FOUND: i32 = -25300; // errSecItemNotFound
+        let found = search(service, account).and_then(|mut s| {
+            s.load_attributes(true)
+                .load_data(false)
+                .limit(Limit::Max(1))
+                .search()
+        });
         match found {
             Ok(items) => Ok(!items.is_empty()),
             Err(e) if e.code() == NOT_FOUND => Ok(false),
-            Err(e) => Err(fail(e)),
+            Err(e) => Err(SecretError::Unavailable {
+                uri: r.to_string(),
+                reason: e.to_string(),
+            }),
         }
     }
 
