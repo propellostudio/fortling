@@ -13,6 +13,7 @@ fn main() {
             "auth_list",
             "auth_connect",
             "github_origin",
+            "github_open_token_page",
             "github_status",
             "github_connect",
             "resolve_spec",

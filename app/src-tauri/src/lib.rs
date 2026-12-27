@@ -650,6 +650,16 @@ async fn auth_list() -> Result<Vec<fortling_api::AgentAuthStatus>, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+/// Where a fine-grained GitHub token is made.
+const GITHUB_TOKEN_PAGE: &str = "https://github.com/settings/personal-access-tokens/new";
+
+/// Open that page in the system browser. Takes no URL from the UI.
+#[tauri::command]
+fn github_open_token_page() -> Result<(), String> {
+    let url = GITHUB_TOKEN_PAGE.parse().map_err(|e| format!("{e}"))?;
+    preview::open_external(&url)
+}
+
 /// The github.com repository of the project's `origin` remote, to offer it.
 #[tauri::command]
 fn github_origin(repo: String) -> Result<Option<String>, String> {
@@ -1308,6 +1318,7 @@ pub fn run() {
             auth_list,
             auth_connect,
             github_origin,
+            github_open_token_page,
             github_status,
             github_connect,
             resolve_spec,

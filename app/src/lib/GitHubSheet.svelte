@@ -1,9 +1,7 @@
 <script lang="ts">
   // Connect GitHub for one repository: paste a fine-grained token. The daemon
   // keeps it in the keychain; the sandbox sees a placeholder.
-  import type { GithubStatus } from "./backend";
-
-  const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new";
+  import { backend, type GithubStatus } from "./backend";
 
   let {
     status,
@@ -25,6 +23,16 @@
   } = $props();
 
   let secret = $state("");
+  let openError = $state<string | null>(null);
+
+  async function openTokenPage() {
+    openError = null;
+    try {
+      await backend.githubOpenTokenPage();
+    } catch (e) {
+      openError = String(e);
+    }
+  }
 
   function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -40,7 +48,11 @@
         <p>For <code>{status.repository}</code>. The agent will be able to push code and open pull requests and issues.</p>
       </div>
       <div class="sheet-body body">
-        <p>Create a fine-grained token at <code>{TOKEN_PAGE}</code> with:</p>
+        <div>
+          <button type="button" class="btn" onclick={openTokenPage}>Create a token on GitHub ↗</button>
+          {#if openError}<p class="error small">{openError}</p>{/if}
+        </div>
+        <p>Give the fine-grained token:</p>
         <ul>
           <li>Repository access: only <code>{status.repository}</code></li>
           <li>Contents, Pull requests, Issues: read and write</li>

@@ -17,6 +17,7 @@
     "allow-auth-list",
     "allow-auth-connect",
     "allow-github-origin",
+    "allow-github-open-token-page",
     "allow-github-status",
     "allow-github-connect",
     "allow-resolve-spec",
