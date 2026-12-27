@@ -14,6 +14,9 @@
 //!   `privateNetworks: allow`, and tightening applies to a running sandbox;
 //! - the session log records allowed and blocked traffic, never a value.
 //!
+//! For Connect GitHub: `gh` and `git` reach GitHub with the real token while the
+//! sandbox holds only the placeholder, and no other host receives it.
+//!
 //! The "internet" is an echo server on a private Docker network that records what
 //! reaches it, with a certificate from a test CA the proxies are told to trust
 //! (`FORTLING_TEST_UPSTREAM_CA_FILE`). Runs once per isolation tier.
@@ -25,16 +28,23 @@ mod common;
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use common::*;
+use fortling::daemon::{Config, UpError};
+use fortling_api::{GithubUpdate, UpRequest};
 use serde_json::Value;
 
 const REAL: &str = "sk-test-REAL-4f9d2a7c1e8b6035";
 
 /// Plays the internet: HTTPS on 443 and HTTP on 80, every request appended to
 /// /log/requests.jsonl, and the x-api-key it received echoed back (body and
-/// header) so we can check the proxy scrubs it.
+/// header) so we can check the proxy scrubs it. A `token` authorization (what
+/// `gh` sends) is echoed too. Paths under /octo/ ask for credentials first, as
+/// GitHub does for a private repository.
 const ECHO_JS: &str = r#"
 const https = require('https'), http = require('http'), fs = require('fs');
 const h = (req, res) => {
@@ -42,9 +52,14 @@ const h = (req, res) => {
   req.on('data', c => body += c);
   req.on('end', () => {
     fs.appendFileSync('/log/requests.jsonl', JSON.stringify({host: req.headers.host, url: req.url, headers: req.headers, body}) + '\n');
+    const auth = req.headers.authorization || '';
+    if (req.url.startsWith('/octo/') && !auth) {
+      res.writeHead(401, {'www-authenticate': 'Basic realm="git"'});
+      return res.end();
+    }
     const k = req.headers['x-api-key'] || '';
     res.setHeader('x-echo', k);
-    res.end('echo:' + k);
+    res.end('echo:' + (k || (auth.startsWith('token ') ? auth : '')));
   });
 };
 https.createServer({key: fs.readFileSync('/certs/key.pem'), cert: fs.readFileSync('/certs/cert.pem')}, h).listen(443);
@@ -164,6 +179,10 @@ impl Upstream {
             "open.fortling.test",
             "--network-alias",
             "blocked.fortling.test",
+            "--network-alias",
+            "github.com",
+            "--network-alias",
+            "api.github.com",
             "-v",
             &format!("{}:/certs:ro", certs.display()),
             "-v",
@@ -217,6 +236,8 @@ fn test_certs() -> (String, String, String) {
         "echo.fortling.test".into(),
         "open.fortling.test".into(),
         "blocked.fortling.test".into(),
+        "github.com".into(),
+        "api.github.com".into(),
     ])
     .unwrap()
     .signed_by(&key, &issuer)
@@ -574,4 +595,169 @@ fn m2_security_gvisor() {
         return;
     }
     suite("gvisor");
+}
+
+const GITHUB_TOKEN: &str = "github_pat_TESTREAL_7b3e9d1a5c2f8046";
+
+/// Removes what a session created, so a failing test leaves nothing behind.
+struct RemoveSession(String);
+
+impl Drop for RemoveSession {
+    fn drop(&mut self) {
+        let id = &self.0;
+        let _ = Command::new("docker")
+            .args(["rm", "-f", id, &format!("{id}-proxy")])
+            .output();
+        let _ = Command::new("docker")
+            .args(["network", "rm", &format!("{id}-net")])
+            .output();
+        let _ = Command::new("docker")
+            .args(["volume", "rm", &format!("{id}-home"), &format!("{id}-cache")])
+            .output();
+    }
+}
+
+/// Run a command in the sandbox. A failing exit status is the caller's to judge.
+fn in_sandbox(id: &str, args: &[&str]) -> String {
+    let out = Command::new("docker")
+        .args(["exec", id])
+        .args(args)
+        .output()
+        .unwrap();
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// The daemon runs in this process: a GitHub token only comes from the keychain,
+/// which here is in memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn github_token_security() {
+    // `ready` starts its own runtime, so it cannot run on this one.
+    if !tokio::task::spawn_blocking(ready).await.unwrap() {
+        return;
+    }
+    let upstream = Upstream::start();
+    let tmp = tempfile::Builder::new()
+        .prefix("agd")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let spec_path = write_repo(
+        &repo,
+        "version: 1
+runtime: { driver: docker }
+agent: { name: custom, command: [sleep, infinity] }
+network:
+  egress:
+    allow: [echo.fortling.test]
+    privateNetworks: allow
+preview: { ports: [] }
+github: { repository: octo/demo }
+",
+    );
+    let state = tmp.path().join("state");
+    let daemon = fortling::daemon::Daemon::new(
+        Config {
+            state_dir: state.clone(),
+            tick: Duration::from_secs(3600),
+            home: None,
+            proxy_image: fortling::daemon::default_proxy_image(),
+            helper: None,
+            secrets: Arc::new(fortling_secrets::MemoryStore::default()),
+            test_upstream_roots_pem: Some(std::fs::read_to_string(upstream.ca_file()).unwrap()),
+            catalog_keys: vec![],
+            activity_poll: Duration::from_secs(3600),
+        },
+        fortling::default_registry().unwrap(),
+    )
+    .unwrap();
+    daemon
+        .set_github(
+            "octo/demo",
+            GithubUpdate {
+                connected: true,
+                value: Some(GITHUB_TOKEN.into()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let _cleanup = RemoveSession(fortling_api::session_id(&spec_path));
+    let mut request = UpRequest {
+        spec_path: spec_path.clone(),
+        profile: None,
+        approve: None,
+    };
+    match daemon.up(request.clone()).await {
+        Err(UpError::NeedsApproval(n)) => request.approve = Some(n.digest),
+        _ => panic!("expected an approval request"),
+    }
+    let id = match daemon.up(request).await {
+        Ok(r) => r.session.id,
+        Err(UpError::Invalid(e) | UpError::Failed(e)) => panic!("{e:#}"),
+        Err(UpError::NeedsApproval(n)) => panic!("asked again: {:?}", n.changes),
+    };
+    upstream.connect(&format!("{id}-proxy"));
+
+    // The sandbox holds a placeholder, in its environment and its files.
+    let env = in_sandbox(&id, &["env"]);
+    assert!(!env.contains(GITHUB_TOKEN), "real token in env:\n{env}");
+    let ph = env
+        .lines()
+        .find_map(|l| l.strip_prefix("GH_TOKEN="))
+        .expect("placeholder in env")
+        .to_string();
+    assert!(ph.starts_with("agp_placeholder_"), "{ph}");
+
+    // gh sends it, and an echo of the real token comes back as the placeholder.
+    let out = in_sandbox(&id, &["gh", "api", "/user"]);
+    assert!(out.contains(&format!("token {ph}")), "{out}");
+    assert!(!out.contains(GITHUB_TOKEN), "{out}");
+    // git gets it from gh, also for an SSH remote. The fake server is no real
+    // repository, so only what reaches it matters.
+    let git = in_sandbox(&id, &["git", "ls-remote", "git@github.com:octo/demo.git"]);
+    assert!(!git.contains(GITHUB_TOKEN), "{git}");
+
+    // Another allowed host gets only the placeholder.
+    let other = "fetch('https://echo.fortling.test/other', \
+                 {headers: {authorization: 'token ' + process.env.GH_TOKEN}})\
+                 .then(r => r.text()).then(console.log)";
+    let out = in_sandbox(&id, &["node", "-e", other]);
+    assert!(!out.contains(GITHUB_TOKEN), "{out}");
+
+    let seen = upstream.seen();
+    let api = seen
+        .iter()
+        .find(|s| s["host"] == "api.github.com" && s["url"] == "/user")
+        .unwrap_or_else(|| panic!("gh did not arrive: {seen:?}"));
+    assert_eq!(
+        api["headers"]["authorization"],
+        format!("token {GITHUB_TOKEN}")
+    );
+    let basic = format!(
+        "Basic {}",
+        B64.encode(format!("x-access-token:{GITHUB_TOKEN}"))
+    );
+    assert!(
+        seen.iter()
+            .any(|s| s["host"] == "github.com" && s["headers"]["authorization"] == basic.as_str()),
+        "git did not authenticate ({git}): {seen:?}"
+    );
+    let elsewhere = seen
+        .iter()
+        .find(|s| s["url"] == "/other")
+        .unwrap_or_else(|| panic!("request did not arrive: {seen:?}"));
+    assert_eq!(elsewhere["headers"]["authorization"], format!("token {ph}"));
+
+    let grep = format!(
+        "grep -rsl -- '{GITHUB_TOKEN}' /etc /home /tmp /workspace /run /proc/1/environ; true"
+    );
+    let found = in_sandbox(&id, &["sh", "-c", &grep]);
+    assert!(found.trim().is_empty(), "real token in files: {found}");
+    let log = std::fs::read_to_string(state.join("logs").join(format!("{id}.jsonl"))).unwrap();
+    assert!(!log.contains(GITHUB_TOKEN), "real token in the session log");
 }
