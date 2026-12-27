@@ -668,7 +668,7 @@ fn github_token_page(repository: &str) -> Result<String, String> {
 /// Open that page in the system browser. The UI names only a repository.
 #[tauri::command]
 fn github_open_token_page(repository: String) -> Result<(), String> {
-    let url = github_token_page(&repository)?
+    let url: tauri::Url = github_token_page(&repository)?
         .parse()
         .map_err(|e| format!("{e}"))?;
     preview::open_external(&url)
