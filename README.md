@@ -198,7 +198,8 @@ fortling daemon stop | restart                      # the background daemon (sta
   Paste a screenshot, or paste or drop files and folders: they are copied into the
   sandbox, with their paths in the prompt.
 - **Preview:** dev servers the agent starts (`npm run dev`), live, with hot
-  reload. Also at `http://<session>-<port>.localhost:7770/` in your browser.
+  reload. A page without its own live reload is reloaded when its source files
+  change. Also at `http://<session>-<port>.localhost:7770/` in your browser.
 - **Activity:** commands, file changes, network requests (blocked ones show the
   rule and offer "Allow this host"), and which secrets were used where.
 - **Settings:** a form for `agent.yaml`, generated from the schema. Each field

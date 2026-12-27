@@ -1,9 +1,15 @@
+<script module lang="ts">
+  // Outlives the pane: the native webview keeps its page while the pane is away.
+  const loaded: Loaded = new Map();
+</script>
+
 <script lang="ts">
   // The preview pane. The previewed app never runs in this webview: the host
   // draws a separate, IPC-less webview over the `.viewport` box below and
   // keeps it in place as the layout changes.
   import { onDestroy, onMount } from "svelte";
   import { backend, type Bounds, type Preview } from "./backend";
+  import { isStale, type Loaded } from "./reload";
 
   let { session }: { session: string } = $props();
 
@@ -32,6 +38,8 @@
       if (selected === null || !previews.some((p) => p.port === selected)) {
         selected = previews[0]?.port ?? null;
       }
+      const now = previews.find((p) => p.port === selected);
+      if (now && isStale(loaded, now)) await backend.previewReload();
     } catch (e) {
       if (alive) error = String(e);
     }

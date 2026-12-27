@@ -360,6 +360,26 @@ fn ignored(rel: &Path) -> bool {
         .is_some_and(|c| c.as_os_str() == ".git")
 }
 
+/// Whether a change to `rel` may change a page a dev server serves. Data,
+/// logs and caches are left out: a server that writes them on each request
+/// would otherwise reload its own page forever.
+fn page_source(rel: &Path) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "astro", "cjs", "css", "ejs", "erb", "gif", "hbs", "htm", "html", "ico", "j2", "jinja",
+        "jpeg", "jpg", "js", "jsx", "less", "md", "mdx", "mjs", "php", "png", "py", "rb", "sass",
+        "scss", "svelte", "svg", "ts", "tsx", "twig", "vue", "webp",
+    ];
+    let skipped = rel.components().any(|c| {
+        let c = c.as_os_str().to_string_lossy();
+        c.starts_with('.') || matches!(&*c, "node_modules" | "target" | "__pycache__")
+    });
+    !skipped
+        && rel
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 /// Turn one batch of (path, op) into entries: one per path (first op wins
 /// over later modifies, so create+modify is a create), or per top-level entry
 /// with a count when the batch is large.
@@ -413,6 +433,8 @@ pub fn summarize(root: &Path, changes: &[(PathBuf, &'static str)]) -> Vec<Value>
 #[derive(Default)]
 pub struct Workspaces {
     watchers: StdMutex<HashMap<String, (PathBuf, notify::RecommendedWatcher)>>,
+    /// Batches with a [`page_source`] change, per session.
+    page_changes: Arc<StdMutex<HashMap<String, u64>>>,
 }
 
 impl Workspaces {
@@ -446,6 +468,7 @@ impl Workspaces {
         }
         let session = id.to_string();
         let root_c = root.to_path_buf();
+        let page_changes = self.page_changes.clone();
         tokio::spawn(async move {
             // Ends when the watcher (and with it the sender) is dropped.
             while let Some(first) = rx.recv().await {
@@ -453,6 +476,16 @@ impl Workspaces {
                 let mut batch = vec![first];
                 while let Ok(c) = rx.try_recv() {
                     batch.push(c);
+                }
+                if batch
+                    .iter()
+                    .any(|(p, _)| p.strip_prefix(&root_c).is_ok_and(page_source))
+                {
+                    *page_changes
+                        .lock()
+                        .unwrap()
+                        .entry(session.clone())
+                        .or_default() += 1;
                 }
                 for e in summarize(&root_c, &batch) {
                     log.append(&session, "workspace", e);
@@ -462,7 +495,18 @@ impl Workspaces {
         map.insert(id.to_string(), (root.to_path_buf(), watcher));
     }
 
+    /// Goes up as page source files change in the session's workspace.
+    pub fn page_changes(&self, id: &str) -> u64 {
+        self.page_changes
+            .lock()
+            .unwrap()
+            .get(id)
+            .copied()
+            .unwrap_or(0)
+    }
+
     pub fn forget(&self, id: &str) {
+        self.page_changes.lock().unwrap().remove(id);
         self.watchers.lock().unwrap().remove(id);
     }
 }
@@ -470,6 +514,24 @@ impl Workspaces {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_page_sources_reload_a_preview() {
+        for yes in ["index.html", "src/App.svelte", "public/logo.PNG", "app.py"] {
+            assert!(page_source(Path::new(yes)), "{yes}");
+        }
+        for no in [
+            "db.sqlite",
+            "server.log",
+            "data.json",
+            "Makefile",
+            ".next/server/page.js",
+            "node_modules/.vite/deps/a.js",
+            "pkg/__pycache__/a.py",
+        ] {
+            assert!(!page_source(Path::new(no)), "{no}");
+        }
+    }
 
     #[test]
     fn appends_and_tails_with_categories() {

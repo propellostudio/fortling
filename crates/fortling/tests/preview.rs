@@ -66,6 +66,7 @@ async fn dev_server() -> SocketAddr {
 
 struct Env {
     _tmp: tempfile::TempDir,
+    repo: std::path::PathBuf,
     fake: Arc<FakeDriver>,
     daemon: Arc<Daemon>,
     id: String,
@@ -113,6 +114,7 @@ async fn env(preview_yaml: &str) -> Env {
     tokio::spawn(fortling::preview::serve(daemon.clone(), l));
     let id = fortling_api::session_id(&spec);
     Env {
+        repo: repo.canonicalize().unwrap(),
         _tmp: tmp,
         fake,
         daemon,
@@ -241,6 +243,39 @@ async fn websockets_pass_through() {
     ws.send(Message::Text("hmr-update".into())).await.unwrap();
     let echo = ws.next().await.unwrap().unwrap();
     assert_eq!(echo, Message::Text("echo:hmr-update".into()));
+}
+
+#[tokio::test]
+async fn previews_say_when_the_page_is_stale() {
+    let e = env("").await;
+    e.serve_dev(5173, true).await;
+    let get = || async { e.daemon.list_previews(&e.id).await.unwrap()[0].clone() };
+    let first = get().await;
+    assert_eq!((first.revision, first.live_reload), (0, false));
+
+    std::fs::write(e.repo.join("index.html"), "<h1>hi</h1>").unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while get().await.revision == first.revision {
+        assert!(tokio::time::Instant::now() < deadline, "no new revision");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // An open WebSocket: the page reloads itself.
+    let stream = TcpStream::connect(e.preview).await.unwrap();
+    let (mut ws, _) = tokio_tungstenite::client_async(format!("ws://{}/ws", e.host(5173)), stream)
+        .await
+        .unwrap();
+    ws.next().await.unwrap().unwrap();
+    assert!(get().await.live_reload);
+
+    // A server that went away and came back is a new one.
+    let before = get().await.revision;
+    e.fake.set_listening(&e.id, vec![]);
+    tokio::time::sleep(Duration::from_millis(1100)).await; // past the scan cache
+    assert!(e.daemon.list_previews(&e.id).await.unwrap().is_empty());
+    e.serve_dev(5173, true).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(get().await.revision > before);
 }
 
 #[tokio::test]
