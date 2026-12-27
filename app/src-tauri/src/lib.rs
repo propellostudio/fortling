@@ -650,6 +650,14 @@ async fn auth_list() -> Result<Vec<fortling_api::AgentAuthStatus>, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+/// The github.com repository of the project's `origin` remote, to offer it.
+#[tauri::command]
+fn github_origin(repo: String) -> Result<Option<String>, String> {
+    let path = spec_path_of(&repo)?;
+    let dir = path.parent().ok_or("agent.yaml has no folder")?;
+    Ok(fortling_spec::init::detect(dir).github)
+}
+
 /// The user's GitHub connection for `repository` (`owner/name`).
 #[tauri::command]
 async fn github_status(repository: String) -> Result<fortling_api::GithubStatus, String> {
@@ -1299,6 +1307,7 @@ pub fn run() {
             agent_update,
             auth_list,
             auth_connect,
+            github_origin,
             github_status,
             github_connect,
             resolve_spec,

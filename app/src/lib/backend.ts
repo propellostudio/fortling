@@ -305,6 +305,8 @@ export interface Backend {
   authList(): Promise<AgentAuthStatus[]>;
   /** Store `value` (if given) in the keychain and use `credential` for `agent`. */
   authConnect(agent: string, credential: string, value: string | null): Promise<AgentAuthStatus>;
+  /** `owner/name` of the project's github.com `origin` remote, if it has one. */
+  githubOrigin(repo: string): Promise<string | null>;
   githubStatus(repository: string): Promise<GithubStatus>;
   /** Store `value` (if given) and connect `repository`, or disconnect it. */
   githubConnect(repository: string, connected: boolean, value: string | null): Promise<GithubStatus>;
@@ -369,6 +371,7 @@ const tauriBackend: Backend = {
   authList: () => invoke<AgentAuthStatus[]>("auth_list"),
   authConnect: (agent, credential, value) =>
     invoke<AgentAuthStatus>("auth_connect", { agent, credential, value }),
+  githubOrigin: (repo) => invoke<string | null>("github_origin", { repo }),
   githubStatus: (repository) => invoke<GithubStatus>("github_status", { repository }),
   githubConnect: (repository, connected, value) =>
     invoke<GithubStatus>("github_connect", { repository, connected, value }),
@@ -420,6 +423,7 @@ const unavailable: Backend = {
   agentUpdate: noBackend,
   authList: noBackend,
   authConnect: noBackend,
+  githubOrigin: noBackend,
   githubStatus: noBackend,
   githubConnect: noBackend,
   previewList: noBackend,

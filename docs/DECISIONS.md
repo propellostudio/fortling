@@ -1286,6 +1286,11 @@ checked against the SHA-256 from its checksums file, downloaded during the image
 build and never inside a sandbox. Images outside the catalog get a warning
 instead.
 
+The app never asks anyone to type the repository: it offers the project's
+github.com `origin` remote, and writes the line when the person connects.
+Disconnecting removes only that person's use of their token; the line, which a
+team shares, stays until removed from the project.
+
 Rejected: SSH keys or agent forwarding (they reach everything the key reaches,
 and the proxy does not carry SSH); taking the repository from the git remote
 (approval would not be bound to it). Sign-in through a GitHub App is left for

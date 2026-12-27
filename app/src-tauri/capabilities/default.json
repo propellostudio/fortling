@@ -16,6 +16,7 @@
     "allow-agent-update",
     "allow-auth-list",
     "allow-auth-connect",
+    "allow-github-origin",
     "allow-github-status",
     "allow-github-connect",
     "allow-resolve-spec",

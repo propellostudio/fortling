@@ -6,7 +6,7 @@
   // if the file is unchanged since. With `draft` it edits a new agent.yaml that
   // is not written yet (Customize): the edits go back to the create dialog,
   // which shows the whole file, so there is no diff step.
-  import { backend, type DiffLine, type FieldOrigin, type Layer, type SettingsView } from "./backend";
+  import { backend, type DiffLine, type FieldOrigin, type GithubStatus, type Layer, type SettingsView } from "./backend";
   import {
     buildFields,
     collectChanges,
@@ -18,6 +18,8 @@
     type FieldChange,
     type Json,
   } from "./settingsForm";
+  import GitHubSettings from "./GitHubSettings.svelte";
+  import { githubView } from "./githubState";
 
   let {
     repo,
@@ -28,6 +30,9 @@
     onBack,
     onSignIn,
     onGithub,
+    github = null,
+    onGithubRepository,
+    onGithubDisconnect,
     signInKey = "",
   }: {
     repo: string;
@@ -40,6 +45,11 @@
     onSignIn?: () => void;
     /** Opens Connect GitHub for the repository agent.yaml names. */
     onGithub?: () => void;
+    /** The connection for the repository agent.yaml names. */
+    github?: GithubStatus | null;
+    /** agent.yaml's GitHub repository was just set (or removed). */
+    onGithubRepository?: (repository: string | null) => void;
+    onGithubDisconnect?: () => void;
     /** Changes when the sign-in does: the resolved view is read again (drafts stay). */
     signInKey?: string;
   } = $props();
@@ -60,6 +70,38 @@
   let section = $state("network");
   /** Secrets the user's sign-in adds: shown in Secrets, read-only, never saved. */
   let signIn = $derived(signInSecrets(view?.resolved ?? null));
+
+  /** The project's github.com `origin` remote. */
+  let origin = $state<string | null>(null);
+  $effect(() => {
+    const r = repo;
+    origin = null;
+    backend
+      .githubOrigin(r)
+      .then((o) => {
+        if (repo === r) origin = o;
+      })
+      .catch(() => {});
+  });
+  let githubRepository = $derived(
+    (view?.resolved?.value as { github?: { repository?: string } } | undefined)?.github?.repository ?? null,
+  );
+
+  // Written at once: the button is the decision, and more access still asks
+  // for approval.
+  async function setRepository(repository: string | null) {
+    if (!view) return;
+    saving = true;
+    try {
+      await backend.settingsSave(repo, view.text, [{ path: ["github", "repository"], value: repository }]);
+      await load();
+      onGithubRepository?.(repository);
+    } catch (e) {
+      error = String(e);
+    } finally {
+      saving = false;
+    }
+  }
 
   // Top-level agent.yaml keys, as the sections are called.
   const titles: Record<string, string> = {
@@ -477,6 +519,16 @@
       {:else if section === "general"}
         <h2>General</h2>
         {#each general as f (f.key)}{@render leaf(f)}{/each}
+      {:else if section === "github" && current && !newFile && scope === null}
+        <h2>GitHub</h2>
+        <GitHubSettings
+          view={githubView(githubRepository, origin, github)}
+          busy={saving}
+          onUse={setRepository}
+          onToken={() => onGithub?.()}
+          onDisconnect={() => onGithubDisconnect?.()}
+          onRemove={() => setRepository(null)}
+        />
       {:else if current}
         <h2>{title(section)}</h2>
         {#if current.description}<p class="lede">{current.description}</p>{/if}

@@ -12,6 +12,7 @@ fn main() {
             "agent_update",
             "auth_list",
             "auth_connect",
+            "github_origin",
             "github_status",
             "github_connect",
             "resolve_spec",

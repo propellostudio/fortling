@@ -312,6 +312,21 @@
     if (then === "start") await start(null);
   }
 
+  // Settings named (or removed) the repository: ask for the token first, so
+  // that the approval which follows covers a working connection.
+  async function githubChanged(repository: string | null) {
+    view = await backend.resolveSpec(repo, profile || null).catch(() => null);
+    await loadGithub();
+    if (repository && github) {
+      githubSkipped.delete(github.repository);
+      if (!(github.connected && github.stored)) {
+        githubSheet = "edit";
+        return;
+      }
+    }
+    await afterSaved();
+  }
+
   function openConnect() {
     if (!auth) return;
     connectInitial = auth.selected ?? auth.credentials[0].id;
@@ -679,6 +694,9 @@
       onBack={() => (page = "session")}
       onSignIn={auth ? openConnect : undefined}
       onGithub={github ? () => (githubSheet = "edit") : undefined}
+      {github}
+      onGithubRepository={githubChanged}
+      onGithubDisconnect={() => setGithub(false, null)}
       signInKey={`${auth?.selected ?? ""}:${auth?.credentials.map((c) => c.stored).join(",") ?? ""}:${github?.connected ?? ""}`}
     />
   {:else}
