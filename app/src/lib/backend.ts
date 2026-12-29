@@ -59,6 +59,7 @@ export interface SessionStatus {
   agent_version: string | null;
   agent_pinned: boolean;
   isolation: string;
+  timeout_secs: number;
   warnings: string[];
   last_error: string | null;
   /** An agent.yaml edit not applied yet. Absent when there is none. */

@@ -331,4 +331,10 @@ async fn previews_need_a_running_sandbox() {
     let mut b = browser(e.preview).await;
     let (status, _, _) = get_on(&mut b, &e.host(5173), "/", None).await;
     assert_eq!(status, 502);
+    let err = e.daemon.list_previews(&e.id).await.unwrap_err();
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("The sandbox is not running. Click Start"),
+        "{err}"
+    );
 }

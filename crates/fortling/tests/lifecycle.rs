@@ -245,6 +245,16 @@ fn gvisor_tier_docker() {
             !require_gvisor(),
             "FORTLING_REQUIRE_GVISOR=1 but the engine has no runsc runtime"
         );
+        // macOS cannot have runsc: run as a container, and say so (D25).
+        if cfg!(target_os = "macos") {
+            let out = d.cli(&["up", "--yes"], &repo);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{err}");
+            assert!(err.contains("gVisor is not available on macOS"), "{err}");
+            assert_eq!(d.status(&repo).isolation, "container");
+            eprintln!("SKIPPED gvisor run: no gVisor on macOS (fallback verified)");
+            return;
+        }
         // Linux without runsc: refuse rather than silently degrade.
         let out = d.cli(&["up", "--yes"], &repo);
         assert!(!out.status.success());

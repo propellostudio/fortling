@@ -24,6 +24,7 @@
   import { choose, customize, type InitChoices } from "./lib/initDraft";
   import { pendingNotice } from "./lib/pending";
   import Preview from "./lib/Preview.svelte";
+  import { duration, phaseLabel } from "./lib/phase";
   import Settings from "./lib/Settings.svelte";
   import Terminal from "./lib/Terminal.svelte";
   import Welcome from "./lib/Welcome.svelte";
@@ -73,6 +74,8 @@
   let restarted = $state(false);
 
   let running = $derived(session?.phase === "running");
+  let expired = $derived(session?.phase === "expired");
+  let startLabel = $derived(expired ? "Restart" : "Start");
   let pending = $derived(running && session ? pendingNotice(session) : null);
   let sheetOpen = $derived(!!init || (connecting && !!auth) || !!approval);
   let name = $derived(nameOf(dir || repo));
@@ -105,8 +108,8 @@
       .catch(() => {});
     restore();
     checkDaemon();
-    // The daemon watches agent.yaml: show what it could not apply by itself.
-    const poll = setInterval(refreshPending, 2000);
+    // The daemon stops sandboxes and watches agent.yaml on its own: keep up.
+    const poll = setInterval(refreshSession, 2000);
     offs.push(() => clearInterval(poll));
     // Other windows open projects and restart the daemon too.
     const refocused = () => {
@@ -222,12 +225,12 @@
     loadProjects();
   }
 
-  async function refreshPending() {
+  async function refreshSession() {
     const id = session?.id;
-    if (!id || !running || loading) return;
+    if (!id || loading) return;
     const s = (await backend.sessionsList().catch(() => [])).find((x) => x.id === id);
     if (s && session?.id === id && !loading) {
-      session = { ...session, pending: s.pending, last_error: s.last_error };
+      session = s;
     }
   }
 
@@ -242,7 +245,7 @@
     }
     view = await backend.resolveSpec(repo, profile || null).catch(() => null);
     await Promise.all([loadGithub(), loadProfiles()]);
-    if (session) notes = [...notes.filter((n) => !n.startsWith("agent.yaml saved")), "agent.yaml saved: click Start to apply"];
+    if (session) notes = [...notes.filter((n) => !n.startsWith("agent.yaml saved")), `agent.yaml saved: click ${startLabel} to apply`];
   }
 
   async function loadProfiles() {
@@ -432,14 +435,15 @@
       // Offered on opening too; nothing starts from here (D59).
       if (githubWanted()) githubSheet = "edit";
       backend.projectOpened(c.dir, profile || null).catch(() => {});
-      // Already running in the daemon (started earlier): show it.
+      // Already running in the daemon (started earlier), or stopped by the
+      // time limit: show it.
       if (!session) {
         const sessions = await backend.sessionsList().catch(() => []);
-        const s = sessions.find((x) => x.spec_path === `${c.dir}/agent.yaml` && x.phase === "running");
+        const s = sessions.find((x) => x.spec_path === `${c.dir}/agent.yaml` && (x.phase === "running" || x.phase === "expired"));
         if (s) {
           session = s;
           sessionRepo = repo;
-          checkUpdates(s);
+          if (s.phase === "running") checkUpdates(s);
         }
       }
     } catch (err) {
@@ -609,7 +613,7 @@
         {:else if running}
           <span class="dot running"></span>Running
         {:else}
-          <span class="dot"></span>{session?.phase === "stopped" ? "Stopped" : "Not started"}
+          <span class="dot"></span>{phaseLabel(session?.phase)}
         {/if}
       </span>
       {#if running && session}
@@ -630,7 +634,7 @@
       {:else}
         <button class="btn primary" onclick={() => start(null)} disabled={loading || sheetOpen}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>
-          {loading ? "Starting…" : "Start"}
+          {loading ? "Starting…" : startLabel}
         </button>
       {/if}
     {/if}
@@ -708,10 +712,14 @@
           {/key}
         {:else}
           <div class="empty">
-            <h2>{loading ? "Starting the sandbox…" : `${agentLabel} runs here`}</h2>
+            <h2>{loading ? "Starting the sandbox…" : expired ? "Time limit reached" : `${agentLabel} runs here`}</h2>
             <p>
               {#if loading}
                 The first start builds the image, which takes a minute or two.
+              {:else if expired && session}
+                The sandbox was stopped after {duration(session.timeout_secs)}, the limit set by
+                runtime.resources.timeout. Your project files are unchanged. Restart starts the sandbox and
+                {agentLabel} again.
               {:else if session?.phase === "stopped"}
                 The sandbox is stopped. Click Start to run it again.
               {:else if view}
@@ -721,6 +729,9 @@
                 This project needs an agent.yaml before its agent can run.
               {/if}
             </p>
+            {#if expired && !loading}
+              <button class="btn primary" onclick={() => start(null)} disabled={sheetOpen}>Restart</button>
+            {/if}
             {#if specGone && !init && !loading}
               <button class="btn" onclick={offerSpec}>Create agent.yaml…</button>
             {/if}
@@ -733,7 +744,11 @@
             <Preview session={session.id} />
           {/key}
         {:else}
-          <p class="empty-note">When the agent starts a dev server, its page shows up here.</p>
+          <p class="empty-note">
+            {expired
+              ? "The sandbox reached its time limit, so its dev servers stopped."
+              : "When the agent starts a dev server, its page shows up here."}
+          </p>
         {/if}
       </section>
     </main>

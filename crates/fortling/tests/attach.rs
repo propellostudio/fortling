@@ -105,5 +105,8 @@ fn send_needs_a_running_sandbox() {
     std::fs::write(outside.join("a.txt"), "a").unwrap();
     let out = d.cli(&["send", outside.join("a.txt").to_str().unwrap()], &repo);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("the sandbox is not running"), "{err}");
+    assert!(
+        err.contains("The sandbox is not running. Click Start"),
+        "{err}"
+    );
 }
