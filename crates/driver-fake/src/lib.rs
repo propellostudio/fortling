@@ -10,6 +10,7 @@
 //! - `cat` (no args): echoes stdin
 //! - `echo ...`, `true`, `false`
 //! - `env`: the sandbox's environment
+//! - fortling's check for the agent CLI: finds those set with [`FakeDriver::set_cli`]
 //! - fortling's attachment script: keeps the archive ([`FakeDriver::attached`])
 //!
 //! Anything else exits 127.
@@ -65,6 +66,8 @@ struct State {
     volumes: BTreeMap<String, String>,
     /// `run_tool` replies by joined command; default `"1.0.0\n"`.
     tool_output: HashMap<String, String>,
+    /// Agent CLIs in every sandbox: command → what `--version` prints.
+    clis: HashMap<String, String>,
     calls: Vec<Call>,
     exec_requests: Vec<(String, ExecRequest)>,
     /// Attachment archives, as sent to the script's stdin.
@@ -256,6 +259,15 @@ impl FakeDriver {
             .unwrap()
             .tool_output
             .insert(cmd.to_string(), out.to_string());
+    }
+
+    /// Put an agent CLI in the images, printing `version` for `--version`.
+    pub fn set_cli(&self, cmd: &str, version: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .clis
+            .insert(cmd.to_string(), version.to_string());
     }
 
     fn record(&self, c: Call) {
@@ -468,6 +480,21 @@ impl SandboxDriver for FakeDriver {
             })
             .boxed();
             return Ok(s);
+        }
+
+        // fortling's check for the agent CLI.
+        if let ["sh", "-c", _, "fortling-agent-check", cmd, version] = args.as_slice() {
+            let out = match self.state.lock().unwrap().clis.get(*cmd) {
+                Some(v) if *version == "version" => format!("found\n{v}"),
+                Some(_) => "found\n".into(),
+                None => "missing\n".into(),
+            };
+            *control.code.lock().unwrap() = Some(0);
+            return Ok(ExecSession {
+                stdin: Box::pin(tokio::io::sink()),
+                output: stream::iter(vec![Ok(ExecOutput::Stdout(Bytes::from(out)))]).boxed(),
+                control,
+            });
         }
 
         // `cat` with no args: echo stdin back until EOF.

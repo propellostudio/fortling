@@ -57,6 +57,8 @@ export interface SessionStatus {
   image: string;
   agent: string;
   agent_version: string | null;
+  /** Where the agent's CLI comes from; null or absent if not known. */
+  agent_cli?: "installed" | "image" | "missing" | null;
   agent_pinned: boolean;
   isolation: string;
   timeout_secs: number;

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::*;
 use fortling::daemon::{Config, Daemon, UpError};
-use fortling_api::{PendingReason, UpRequest, UpResponse};
+use fortling_api::{AgentCli, PendingReason, UpRequest, UpResponse};
 use fortling_driver::Registry;
 use fortling_driver_fake::{Call, FakeDriver};
 
@@ -204,6 +204,66 @@ async fn pinned_versions_and_other_bases() {
         r.warnings
     );
     assert!(e.builds().is_empty());
+}
+
+const OWN_IMAGE: &str = "version: 1\nagent: { name: claude-code }\nruntime: { driver: fake, image: 'ghcr.io/me/dev:1' }\n";
+
+#[tokio::test]
+async fn an_image_without_the_agent_cli_is_reported() {
+    let e = env(OWN_IMAGE);
+    let r = e.up().await;
+    assert_eq!(r.session.agent_cli, Some(AgentCli::Missing));
+    assert_eq!(r.session.agent_version, None);
+    let warned = |r: &UpResponse| {
+        r.warnings.iter().any(|w| {
+            w.contains("'claude' was not found in the image 'ghcr.io/me/dev:1'")
+                && w.contains("base/node-24")
+        })
+    };
+    assert!(warned(&r), "{:?}", r.warnings);
+
+    // The next `up` looks again, and a catalog image needs no check.
+    e.fake.set_cli("claude", "2.1.4 (Claude Code)\n");
+    let r = e.up().await;
+    assert_eq!(r.session.agent_cli, Some(AgentCli::Image));
+    assert!(!warned(&r), "{:?}", r.warnings);
+    e.edit(SPEC);
+    let r = e.up().await;
+    assert_eq!(r.session.agent_cli, Some(AgentCli::Installed));
+    assert_eq!(r.session.agent_version.as_deref(), Some("1.0.0"));
+}
+
+#[tokio::test]
+async fn an_image_with_its_own_agent_cli_shows_its_version() {
+    let e = env(OWN_IMAGE);
+    e.fake.set_cli("claude", "2.1.4 (Claude Code)\n");
+    e.up().await;
+    // Also after a daemon restart.
+    let s = daemon(&e.state, e.fake.clone())
+        .status(&e.id())
+        .await
+        .unwrap();
+    assert_eq!(s.agent_cli, Some(AgentCli::Image));
+    assert_eq!(s.agent_version.as_deref(), Some("2.1.4"));
+
+    // Another command's version is not the agent's.
+    let e = env(&OWN_IMAGE.replace("claude-code }", "claude-code, command: [./agent.sh] }"));
+    e.fake.set_cli("./agent.sh", "9.9.9\n");
+    let r = e.up().await;
+    assert_eq!(r.session.agent_cli, Some(AgentCli::Image));
+    assert_eq!(r.session.agent_version, None);
+}
+
+#[tokio::test]
+async fn custom_agents_are_not_checked() {
+    let e = env(&OWN_IMAGE.replace("claude-code }", "custom, command: [bash] }"));
+    let r = e.up().await;
+    assert_eq!(r.session.agent_cli, None);
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("was not found")),
+        "{:?}",
+        r.warnings
+    );
 }
 
 #[tokio::test]

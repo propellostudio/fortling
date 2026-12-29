@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use common::*;
 use fortling::client::Client;
-use fortling_api::TermSize;
 use fortling_api::agent::{self, AgentState, ServerMsg};
+use fortling_api::{AgentCli, TermSize};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::UnixStream;
 use tokio_tungstenite::WebSocketStream;
@@ -277,6 +277,30 @@ async fn claude_starts(isolation: &str) {
     d.ok(&["down"], &repo);
 }
 
+/// An image outside the catalog: whether it has the agent's CLI is reported.
+fn own_image_is_checked() {
+    let d = start_daemon();
+    let repo = d.home.join("src/own-image");
+    std::fs::create_dir_all(&repo).unwrap();
+    // codex stands in for a CLI the image lacks; `node` for a command it has.
+    for (command, cli) in [("codex", AgentCli::Missing), ("node", AgentCli::Image)] {
+        write_repo(
+            &repo,
+            &format!(
+                "version: 1\nagent: {{ name: codex, command: [{command}] }}\nruntime: {{ driver: docker, isolation: container, image: 'node:24-bookworm-slim' }}\n"
+            ),
+        );
+        let _cleanup = DownOnDrop {
+            d: &d,
+            repo: repo.clone(),
+        };
+        d.ok(&["up", "--yes"], &repo);
+        let s = d.status(&repo);
+        assert_eq!(s.agent_cli, Some(cli), "{command}: {:?}", s.warnings);
+        assert_eq!(s.agent_version, None);
+    }
+}
+
 fn run(f: impl std::future::Future<Output = ()>) {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -292,6 +316,13 @@ fn m3_agent_terminal_container() {
             shell_session("container").await;
             claude_starts("container").await;
         });
+    }
+}
+
+#[test]
+fn agent_cli_in_an_image_outside_the_catalog() {
+    if images_ready() {
+        own_image_is_checked();
     }
 }
 

@@ -24,6 +24,7 @@
   import { choose, customize, type InitChoices } from "./lib/initDraft";
   import { pendingNotice } from "./lib/pending";
   import Preview from "./lib/Preview.svelte";
+  import { agentLine, updatable } from "./lib/agentLine";
   import { duration, phaseLabel } from "./lib/phase";
   import Settings from "./lib/Settings.svelte";
   import Terminal from "./lib/Terminal.svelte";
@@ -355,7 +356,7 @@
   async function checkUpdates(s: SessionStatus) {
     latest = null;
     installed = null;
-    if (!s.agent_version || s.agent_pinned) return;
+    if (!updatable(s)) return;
     try {
       const agents = await backend.agentsList(true);
       const a = agents.find((x) => x.name === s.agent);
@@ -618,9 +619,7 @@
       </span>
       {#if running && session}
         <span class="muted small">
-          {agentLabel}{session.agent_version ? ` ${session.agent_version}` : ""}{session.agent_pinned ? " (pinned)" : ""}{chosen?.stored
-            ? ` · signed in with ${chosen.label.toLowerCase()}`
-            : ""}
+          {agentLine(agentLabel, session, chosen?.stored ? chosen.label : null)}
         </span>
         {#if auth}<button class="linkbtn" onclick={openConnect}>Change sign-in</button>{/if}
         {#if installed && installed !== session.agent_version}

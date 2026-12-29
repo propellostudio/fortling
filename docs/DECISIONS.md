@@ -1304,3 +1304,18 @@ item only after reading it and otherwise adds one, so saving over an item it was
 refused failed with "already exists", leaving no way to enter a new token. On
 that error the store deletes the item (which does not read it) and adds it
 again. Only a person saving a value takes this path.
+
+## D78. `up` checks an image fortling did not build for the agent CLI
+
+fortling installs the agent CLI only on catalog images (D46). With any other
+image, `up` runs `command -v` for `agent.command` in the started sandbox, with
+the agent's environment. If the command is the catalog agent's own binary, it is
+also asked for its `--version`. The session status says whether the CLI was
+installed by fortling, comes from the image, or is missing, and the app's header
+shows it.
+
+A missing CLI is a warning, not an error: the sandbox itself works, and
+`fortling exec` can be used to look into it. No answer within 10 seconds counts
+as not known. The output comes from the image, so only an exact version is taken
+from it. Updates are not offered for a CLI the image brings, since fortling
+cannot replace it there.

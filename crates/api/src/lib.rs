@@ -221,6 +221,18 @@ pub enum Phase {
     Unknown,
 }
 
+/// Where the agent CLI in a sandbox comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentCli {
+    /// fortling installed it as an image layer, and can update it.
+    Installed,
+    /// The image brings its own; updating it means changing the image.
+    Image,
+    /// `agent.command` is not in the image: the agent cannot start.
+    Missing,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionStatus {
     pub id: String,
@@ -234,12 +246,15 @@ pub struct SessionStatus {
     /// Runtime id of the sandbox (changes when it is recreated).
     pub sandbox_id: Option<String>,
     pub image: String,
-    /// `agent.name` and the CLI version installed in the image (if fortling
-    /// installed one).
+    /// `agent.name` and the version of its CLI, if known.
     #[serde(default)]
     pub agent: String,
     #[serde(default)]
     pub agent_version: Option<String>,
+    /// Where that CLI comes from. `None` if not known (a custom agent, or a
+    /// session started by an older fortling).
+    #[serde(default)]
+    pub agent_cli: Option<AgentCli>,
     /// agent.yaml pins `agent.version` (updates do not apply to this repo).
     #[serde(default)]
     pub agent_pinned: bool,
