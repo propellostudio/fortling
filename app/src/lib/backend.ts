@@ -142,7 +142,7 @@ export interface LogEntry {
   [field: string]: unknown;
 }
 
-/** Drawer filters: the daemon's log categories. */
+/** Activity filters: the daemon's log categories. */
 export type LogCategory = "command" | "file" | "network" | "secret" | "blocked" | "warning";
 
 export interface DiffLine {

@@ -1,54 +1,65 @@
-/* Design tokens and shared pieces (buttons, sheets, cards). System fonts: the
-   CSP allows no web fonts. */
+/* Design tokens and shared pieces (buttons, sheets, menus). System fonts: the
+   CSP allows no web fonts. Dark unless data-theme says light (lib/layout.ts). */
 :root {
-  --bg: #fbfbfa;
+  --bg: #0b0d0f;
+  --surface: #15181b;
+  --raised: #1c2024;
+  --sunken: #0f1113;
+  --hover: #22272b;
+  --fg: #e4e7e5;
+  --muted: #929b97;
+  --border: #252a2e;
+  --border-soft: #1f2427;
+  --field-border: #343b40;
+  --accent: #4fc0af;
+  --accent-hover: #74d3c5;
+  --accent-soft: #17302c;
+  --accent-tint: #162522;
+  --on-accent: #06201c;
+  --warn: #e9b062;
+  --warn-soft: #211b12;
+  --warn-border: #43351f;
+  --warn-badge: #3a2d17;
+  --danger: #ff8f85;
+  --ok: #46c48d;
+  --idle: #6b7470;
+  --scrim: rgba(4, 6, 7, 0.6);
+  --shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  --term-bg: #121417;
+  --term-raised: #1e2226;
+  --term-border: #30363b;
+  --term-fg: #d7dad0;
+  --term-muted: #9ba29b;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, "JetBrains Mono", "Cascadia Code", "DejaVu Sans Mono", monospace;
+  color-scheme: dark;
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+}
+:root[data-theme="light"] {
+  --bg: #eceeed;
   --surface: #ffffff;
-  --sunken: #f4f4f1;
-  --fg: #1b1b1a;
-  --muted: #5f5f5a;
-  --border: #e4e4e0;
-  --border-soft: #efefec;
-  --field-border: #d6d6d1;
+  --raised: #ffffff;
+  --sunken: #f3f5f4;
+  --hover: #e3e8e5;
+  --fg: #181b1a;
+  --muted: #5b6460;
+  --border: #dde1df;
+  --border-soft: #e9eceb;
+  --field-border: #cdd3d0;
   --accent: #0f6e63;
   --accent-hover: #0a4f47;
-  --accent-soft: #eef6f4;
-  --accent-tint: #f4faf8;
+  --accent-soft: #e3f1ee;
+  --accent-tint: #f1f8f6;
   --on-accent: #ffffff;
   --warn: #8a4b00;
-  --warn-soft: #fffbf3;
+  --warn-soft: #fff8ec;
+  --warn-border: #efd9b4;
   --warn-badge: #fff1db;
   --danger: #b42318;
-  --ok: #1f9d6b;
-  --idle: #a3a39c;
-  --term-bg: #121417;
-  --term-fg: #d7dad0;
-  --term-muted: #b5b8ae;
-  --scrim: rgba(27, 27, 26, 0.42);
-  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
-  color-scheme: light dark;
-  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1b1c1d;
-    --surface: #232426;
-    --sunken: #18191a;
-    --fg: #ececea;
-    --muted: #a3a39c;
-    --border: #3a3b3d;
-    --border-soft: #2f3032;
-    --field-border: #4a4b4e;
-    --accent: #3fb5a5;
-    --accent-hover: #63cbbd;
-    --accent-soft: #1d3330;
-    --accent-tint: #1f2e2c;
-    --on-accent: #0b1f1c;
-    --warn: #f2b25c;
-    --warn-soft: #2e2618;
-    --warn-badge: #3d2f17;
-    --danger: #ff8a80;
-    --scrim: rgba(0, 0, 0, 0.55);
-  }
+  --ok: #14794f;
+  --idle: #9aa39f;
+  --scrim: rgba(20, 26, 24, 0.35);
+  --shadow: 0 16px 48px rgba(20, 30, 26, 0.18);
+  color-scheme: light;
 }
 * {
   box-sizing: border-box;
@@ -75,7 +86,7 @@ input:not([type="radio"]):not([type="checkbox"]),
 select,
 textarea {
   padding: 0 10px;
-  min-height: 36px;
+  min-height: 32px;
   border: 1px solid var(--field-border);
   border-radius: 6px;
   background: var(--surface);
@@ -94,18 +105,27 @@ pre,
   outline-offset: 2px;
 }
 
+kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: 500 11px/1.4 var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 40px;
-  padding: 0 16px;
+  height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--field-border);
-  border-radius: 8px;
-  background: var(--surface);
-  font-size: 14px;
+  border-radius: 7px;
+  background: var(--raised);
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -125,18 +145,29 @@ pre,
   color: var(--bg);
 }
 .btn.large {
-  height: 44px;
-  padding: 0 20px;
+  height: 36px;
+  padding: 0 16px;
 }
 .btn.small {
-  height: 30px;
-  padding: 0 12px;
+  height: 26px;
+  padding: 0 10px;
   font-size: 12px;
   border-radius: 6px;
 }
 .btn.quiet {
   border-color: transparent;
   background: transparent;
+}
+.btn:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.btn.quiet:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: transparent;
 }
 .linkbtn {
   border: 0;
@@ -147,9 +178,12 @@ pre,
   font-weight: 500;
   cursor: pointer;
 }
+.linkbtn:hover {
+  text-decoration: underline;
+}
 .iconbtn {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -159,14 +193,76 @@ pre,
   color: var(--muted);
   cursor: pointer;
 }
-.iconbtn:hover {
-  background: var(--sunken);
+.iconbtn:hover,
+.iconbtn[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--fg);
+}
+.iconbtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Menus. The full-window backdrop behind one closes it. */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 19;
+  border: 0;
+  background: transparent;
+}
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 20;
+  min-width: 280px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  background: var(--raised);
+  border: 1px solid var(--field-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.menu button:hover:not(:disabled),
+.menu button:focus-visible {
+  background: var(--hover);
+}
+.menu button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.menu hr {
+  width: 100%;
+  margin: 5px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.menu p {
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 /* Sheets: a dialog over the dimmed window. */
 .scrim {
   position: fixed;
-  inset: 56px 0 0 0;
+  inset: 44px 0 0 0;
   z-index: 10;
   background: var(--scrim);
   display: flex;
@@ -180,36 +276,37 @@ pre,
   max-height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
+  background: var(--raised);
+  border: 1px solid var(--field-border);
   border-radius: 12px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow);
   overflow: hidden;
 }
 .sheet-head {
-  padding: 24px 28px 0;
+  padding: 20px 24px 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 .sheet-head h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 600;
 }
 .sheet-head p,
 .lede {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--muted);
 }
 .sheet-body {
-  padding: 18px 28px 0;
+  padding: 16px 24px 0;
   overflow: auto;
   min-height: 0;
 }
 .sheet-foot {
-  padding: 20px 28px 24px;
+  padding: 18px 24px 20px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -221,8 +318,6 @@ pre,
   margin: 0;
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   color: var(--muted);
 }
 .muted {
@@ -261,4 +356,22 @@ pre,
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .btn,
+  .iconbtn,
+  .linkbtn {
+    transition:
+      background-color 0.12s,
+      border-color 0.12s,
+      color 0.12s;
+  }
+  .dot.busy {
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
 }
