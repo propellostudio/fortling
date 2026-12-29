@@ -379,6 +379,14 @@ impl AgentTerm {
         }
     }
 
+    /// Show attached clients a line from fortling.
+    pub async fn note(&self, text: &str) {
+        let note = Bytes::from(format!("\r\n[{text}]\r\n"));
+        let mut st = self.state.lock().await;
+        st.record(&note);
+        let _ = self.events.send(Event::Output(note));
+    }
+
     /// Start again after an exit. No-op while running.
     pub async fn restart(self: &Arc<Self>) -> Result<()> {
         let mut st = self.state.lock().await;

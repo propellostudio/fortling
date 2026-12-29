@@ -379,6 +379,7 @@ async fn run_agent(d: Arc<Daemon>, id: String, socket: WebSocket) -> Result<()> 
     tx.send(Message::Binary(a.scrollback.into())).await?;
 
     let term = a.term.clone();
+    let (daemon, session) = (d.clone(), id.clone());
     let mut input = tokio::spawn(async move {
         while let Some(Ok(msg)) = rx.next().await {
             match msg {
@@ -388,6 +389,10 @@ async fn run_agent(d: Arc<Daemon>, id: String, socket: WebSocket) -> Result<()> 
                     Ok(agent::ClientMsg::Restart) => {
                         if let Err(e) = term.restart().await {
                             tracing::warn!("restarting the agent: {e:#}");
+                            // Not `ServerMsg::Error`: the CLI exits on it.
+                            let why = daemon.explain(&session, e).await;
+                            term.note(&format!("could not restart the agent: {why:#}"))
+                                .await;
                         }
                     }
                     Err(_) => {}

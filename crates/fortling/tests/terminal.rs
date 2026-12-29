@@ -5,7 +5,7 @@ mod common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use common::*;
 use fortling::client::Client;
@@ -296,6 +296,41 @@ async fn attaching_to_an_unknown_or_stopped_session_fails_cleanly() {
         Some(ServerMsg::Error(m)) => assert!(m.contains("not running"), "{m}"),
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test]
+async fn restarting_without_a_sandbox_says_what_to_do() {
+    let e = env(&spec("[cat]")).await;
+    let (mut ws, _) = e.attach(None).await;
+    e.daemon.stop(&e.id).await.unwrap();
+    read_until(&mut ws, r#"{"exited":{"code":null}}"#).await;
+
+    send_json(&mut ws, &agent::ClientMsg::Restart).await;
+    read_until(
+        &mut ws,
+        "could not restart the agent: The sandbox is not running",
+    )
+    .await;
+
+    // The connection stays, and gets the agent once the sandbox is back.
+    e.up().await;
+    read_until(&mut ws, r#"{"started":"#).await;
+}
+
+#[tokio::test]
+async fn an_expired_sandbox_says_its_time_limit() {
+    let e = env(&spec("[cat]")).await;
+    let (mut ws, _) = e.attach(None).await;
+    let long_ago = SystemTime::now() - Duration::from_secs(48 * 3600);
+    e.fake.set_started_at(&e.id, long_ago);
+    e.daemon.tick().await;
+    read_until(&mut ws, r#"{"exited":{"code":null}}"#).await;
+
+    send_json(&mut ws, &agent::ClientMsg::Restart).await;
+    read_until(&mut ws, "time limit. Click Restart").await;
+
+    e.up().await;
+    read_until(&mut ws, r#"{"started":"#).await;
 }
 
 #[tokio::test]

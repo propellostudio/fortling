@@ -554,7 +554,13 @@ impl SandboxDriver for FakeDriver {
     }
 
     async fn list_listening_ports(&self, name: &str) -> Result<Vec<ListeningPort>> {
-        self.with(name, |s| s.listening.clone())
+        let (state, ports) = self.with(name, |s| (s.info.state, s.listening.clone()))?;
+        if state != SandboxState::Running {
+            return Err(DriverError::Runtime(format!(
+                "sandbox '{name}' is not running"
+            )));
+        }
+        Ok(ports)
     }
 
     async fn proxy_channel(&self, name: &str) -> Result<ProxyChannel> {

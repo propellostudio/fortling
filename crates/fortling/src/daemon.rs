@@ -40,6 +40,21 @@ use crate::preview;
 use crate::sandbox::{self, Desired, HostContext, NetPlan};
 use crate::terminal;
 
+/// Why a sandbox that is not running cannot be used, and how to get it back.
+/// `limit` is the timeout that stopped it, if one did.
+fn not_running(limit: Option<&str>) -> String {
+    let (why, button) = match limit {
+        Some(t) => (
+            format!("stopped after reaching its {t} time limit"),
+            "Restart",
+        ),
+        None => ("is not running".to_string(), "Start"),
+    };
+    format!(
+        "The sandbox {why}. Click {button} in the fortling app, or run `fortling up` in the project folder."
+    )
+}
+
 pub struct Config {
     pub state_dir: PathBuf,
     /// How often to check timeouts and drift.
@@ -1193,11 +1208,13 @@ impl Daemon {
         if !sandbox::wants_previews_of(&spec) {
             return Ok((driver, vec![]));
         }
-        let listening = self
-            .previews
-            .listening(id, &driver)
-            .await
-            .with_context(|| format!("checking {id} for dev servers"))?;
+        let listening = match self.previews.listening(id, &driver).await {
+            Ok(l) => l,
+            Err(e) => {
+                let e = e.context(format!("checking {id} for dev servers"));
+                return Err(self.explain(id, e).await);
+            }
+        };
         let selected = preview::select_ports(&spec.ports, spec.rewrite_host, &listening);
         Ok((driver, selected))
     }
@@ -1215,7 +1232,35 @@ impl Daemon {
                 .ok_or_else(|| anyhow!("no session '{id}'"))?;
             (self.driver(&s.record.driver)?, launch_of(&s.record))
         };
-        self.terminals.attach(id, driver, launch, size).await
+        match self.terminals.attach(id, driver, launch, size).await {
+            Ok(a) => Ok(a),
+            Err(e) => Err(self.explain(id, e).await),
+        }
+    }
+
+    /// `e`, unless the sandbox is not running: then why, and what to do.
+    pub(crate) async fn explain(&self, id: &str, e: anyhow::Error) -> anyhow::Error {
+        let found = {
+            let sessions = self.sessions.lock().await;
+            sessions.get(id).map(|s| {
+                let r = &s.record;
+                let limit = r
+                    .expired
+                    .then(|| r.applied.runtime.resources.timeout.clone());
+                (r.driver.clone(), limit)
+            })
+        };
+        let Some((driver, limit)) = found else {
+            return e;
+        };
+        let Ok(driver) = self.driver(&driver) else {
+            return e;
+        };
+        match driver.inspect(id).await {
+            Ok(Some(i)) if i.state == SandboxState::Running => e,
+            Ok(_) => anyhow!(not_running(limit.as_deref())),
+            Err(_) => e,
+        }
     }
 
     /// [`apply`], noting when it restarted the sandbox under the agent.
@@ -1290,7 +1335,12 @@ impl Daemon {
             .await
             .ok_or_else(|| anyhow!("no session '{id}'"))?;
         if s.phase != Phase::Running {
-            bail!("the sandbox is not running; start it first");
+            let limit = self.sessions.lock().await.get(id).and_then(|s| {
+                let r = &s.record;
+                r.expired
+                    .then(|| r.applied.runtime.resources.timeout.clone())
+            });
+            bail!(not_running(limit.as_deref()));
         }
         let driver = self.driver(&s.driver)?;
         let done = crate::attach::copy(driver.as_ref(), id, files).await?;
@@ -1413,6 +1463,7 @@ impl Daemon {
             }) if SystemTime::now().duration_since(t).unwrap_or_default() >= timeout => {
                 tracing::info!(session = %r.id, "timeout reached ({}): stopping", r.applied.runtime.resources.timeout);
                 driver.stop(&r.id).await?;
+                self.previews.stopped(&r.id);
                 self.terminals.interrupted(&r.id).await;
                 r.expired = true;
                 self.save(r)?;
