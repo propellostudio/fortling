@@ -84,6 +84,9 @@ fn only_the_session_volumes_are_allowed() {
     let cache = "437 420 252:0 /var/lib/docker/volumes/s1-cache/_data /var/cache/fortling rw - ext4 /dev/sda rw";
     let gvisor = "28 18 0:36 / /home/agent rw - 9p none rw,trans=fd";
     assert!(host_mounts_outside_workspace(&format!("{home}\n{cache}\n{gvisor}")).is_empty());
+    let orbstack =
+        "1324 1310 0:39 /docker/volumes/s1-home/_data /home/agent rw - btrfs /dev/vdb1 rw";
+    assert!(host_mounts_outside_workspace(orbstack).is_empty());
     for bad in [
         // A host directory at the home target.
         "1 2 252:0 /home/u /home/agent rw - ext4 /dev/sda rw",
@@ -131,7 +134,10 @@ fn host_mounts_outside_workspace_impl(mountinfo: &str) -> Vec<String> {
         // 9p from "/". `assert_session_volumes` checks which volumes they are.
         let root = fields[3];
         let volume = |suffix: &str| {
+            // OrbStack keeps Docker's data in a btrfs subvolume, so its
+            // volume paths start at /docker.
             root.strip_prefix("/var/lib/docker/volumes/")
+                .or_else(|| root.strip_prefix("/docker/volumes/"))
                 .and_then(|r| r.strip_suffix(&format!("{suffix}/_data")))
                 .is_some_and(|name| !name.is_empty() && !name.contains('/'))
                 || (fstype == "9p" && root == "/")
