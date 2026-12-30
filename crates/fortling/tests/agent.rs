@@ -277,13 +277,13 @@ async fn claude_starts(isolation: &str) {
     d.ok(&["down"], &repo);
 }
 
-/// An image outside the catalog: whether it has the agent's CLI is reported.
+/// An image outside the catalog gets the agent's CLI added, and an
+/// `agent.command` it still lacks is reported.
 fn own_image_is_checked() {
     let d = start_daemon();
     let repo = d.home.join("src/own-image");
     std::fs::create_dir_all(&repo).unwrap();
-    // codex stands in for a CLI the image lacks; `node` for a command it has.
-    for (command, cli) in [("codex", AgentCli::Missing), ("node", AgentCli::Image)] {
+    for (command, missing) in [("codex", false), ("no-such-command", true)] {
         write_repo(
             &repo,
             &format!(
@@ -296,8 +296,14 @@ fn own_image_is_checked() {
         };
         d.ok(&["up", "--yes"], &repo);
         let s = d.status(&repo);
-        assert_eq!(s.agent_cli, Some(cli), "{command}: {:?}", s.warnings);
-        assert_eq!(s.agent_version, None);
+        assert_eq!(s.agent_cli, Some(AgentCli::Installed), "{:?}", s.warnings);
+        assert!(s.agent_version.is_some());
+        assert_eq!(
+            s.warnings.iter().any(|w| w.contains("was not found")),
+            missing,
+            "{command}: {:?}",
+            s.warnings
+        );
     }
 }
 

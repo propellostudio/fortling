@@ -68,6 +68,13 @@ struct State {
     tool_output: HashMap<String, String>,
     /// Agent CLIs in every sandbox: command → what `--version` prints.
     clis: HashMap<String, String>,
+    /// What fortling's image probe finds besides CLIs; `None`: `git` and `gh`'s
+    /// requirements.
+    image_features: Option<Vec<String>>,
+    /// Image IDs; default: derived from the name.
+    image_ids: HashMap<String, String>,
+    /// Builds whose tag starts with this fail.
+    failing_builds: Option<String>,
     calls: Vec<Call>,
     exec_requests: Vec<(String, ExecRequest)>,
     /// Attachment archives, as sent to the script's stdin.
@@ -268,6 +275,26 @@ impl FakeDriver {
             .unwrap()
             .clis
             .insert(cmd.to_string(), version.to_string());
+    }
+
+    /// What fortling's image probe finds in every image: `alpine`, `git`,
+    /// `gh-ready`.
+    pub fn set_image_features(&self, features: &[&str]) {
+        self.state.lock().unwrap().image_features =
+            Some(features.iter().map(|f| f.to_string()).collect());
+    }
+
+    pub fn set_image_id(&self, image: &str, id: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .image_ids
+            .insert(image.to_string(), id.to_string());
+    }
+
+    /// Make builds of tags starting with `prefix` fail.
+    pub fn fail_builds(&self, prefix: &str) {
+        self.state.lock().unwrap().failing_builds = Some(prefix.to_string());
     }
 
     fn record(&self, c: Call) {
@@ -522,8 +549,25 @@ impl SandboxDriver for FakeDriver {
         Ok(self.state.lock().unwrap().images.contains_key(tag))
     }
 
+    async fn image_id(&self, image: &str) -> Result<String> {
+        let st = self.state.lock().unwrap();
+        Ok(st
+            .image_ids
+            .get(image)
+            .cloned()
+            .unwrap_or_else(|| format!("sha256:fake-{image}")))
+    }
+
     async fn build_image(&self, req: &BuildRequest) -> Result<bool> {
         let mut st = self.state.lock().unwrap();
+        if let Some(prefix) = &st.failing_builds
+            && req.tag.starts_with(prefix.as_str())
+        {
+            return Err(DriverError::Runtime(format!(
+                "building {}: failed",
+                req.tag
+            )));
+        }
         if st.images.contains_key(&req.tag) {
             return Ok(false);
         }
@@ -535,6 +579,20 @@ impl SandboxDriver for FakeDriver {
     async fn run_tool(&self, image: &str, cmd: Vec<String>) -> Result<String> {
         let mut st = self.state.lock().unwrap();
         st.calls.push(Call::RunTool(image.to_string(), cmd.clone()));
+        // fortling's image probe.
+        if let [_, _, _, name, bin] = cmd.as_slice()
+            && name == "fortling-image-probe"
+        {
+            let mut found = st
+                .image_features
+                .clone()
+                .unwrap_or_else(|| vec!["git".into(), "gh-ready".into()]);
+            if st.clis.contains_key(bin) {
+                found.push("cli".into());
+            }
+            found.push("probed".into());
+            return Ok(found.join("\n") + "\n");
+        }
         Ok(st
             .tool_output
             .get(&cmd.join(" "))

@@ -1,6 +1,6 @@
 # Roadmap
 
-What's left: project setup, release engineering, then product work. Known limits
+What's left: project setup, release engineering, security, then product work. Known limits
 of what's built are in [DECISIONS.md](DECISIONS.md), under each milestone.
 Contributions to any of these are welcome; please open an issue first.
 
@@ -28,6 +28,14 @@ Contributions to any of these are welcome; please open an issue first.
       outside this repository and add only the public key to `TRUSTED_KEYS`;
       decide where signed catalogs are published and set a default update URL
       ([CATALOG.md](CATALOG.md)). Until then, `catalog update` refuses every update.
+
+## Security
+
+- [ ] **Limit the network while preparing a custom image.** Building the agent's
+      CLI onto a user-named image can run programs from it (`ONBUILD`, the probe,
+      the final version check) outside the sandbox's egress rules. A hostile
+      image named by a repo's `agent.yaml` could reach the local network this
+      way, though no project files or secrets are present.
 
 ## Product
 

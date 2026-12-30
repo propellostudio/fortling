@@ -686,8 +686,8 @@ lockfile for a global install, so trust is in registry.npmjs.org over TLS). The 
 a build container with the registry's network, never in a sandbox with the
 user's secrets.
 
-`custom` agents get the plain base image. Non-catalog images are used as they
-are, with a warning that fortling installs nothing in them.
+`custom` agents get the plain base image. Other images get the CLI added if they
+lack it (D78).
 
 ## D47. Per-repo volumes for the agent's home and package caches
 
@@ -1315,17 +1315,32 @@ refused failed with "already exists", leaving no way to enter a new token. On
 that error the store deletes the item (which does not read it) and adds it
 again. Only a person saving a value takes this path.
 
-## D78. `up` checks an image fortling did not build for the agent CLI
+## D78. Any image can be used; `up` adds the agent CLI if it lacks it
 
-fortling installs the agent CLI only on catalog images (D46). With any other
-image, `up` runs `command -v` for `agent.command` in the started sandbox, with
-the agent's environment. If the command is the catalog agent's own binary, it is
-also asked for its `--version`. The session status says whether the CLI was
-installed by fortling, comes from the image, or is missing, and the app's header
-shows it.
+The catalog images are the recommended ones, and `runtime.image` may name any
+other. fortling makes no claim that either is safe. For a catalog agent, `up`
+reads the image's ID (pulling it only if the engine lacks it) and looks inside a
+throwaway container for `sh`, the agent's binary, the C library and `git`. An
+image without `sh` is an error, and one without `git` gets a warning.
 
-A missing CLI is a warning, not an error: the sandbox itself works, and
-`fortling exec` can be used to look into it. No answer within 10 seconds counts
-as not known. The output comes from the image, so only an exact version is taken
-from it. Updates are not offered for a CLI the image brings, since fortling
-cannot replace it there.
+An image that has the binary is used as it is. Otherwise `up` builds a layer on
+it: npm installs the CLI in a `node:24` stage (Debian or Alpine, to match the
+image), and the result is copied to `/opt/fortling` with its own Node, so the
+image's tools and `PATH` order stay as they are. The image's ID is part of the
+Dockerfile, so a changed image is built on again. The version is chosen, pinned
+and updated as for catalog images (D46), and the new one applies at the next
+`up`. A failed build fails `up`. `custom` agents keep the image as it is.
+
+`gh` (when `github` is set) is added only where `dpkg` and `curl` exist;
+elsewhere there is a warning. Preparing a custom image can run programs from it
+outside the sandbox's egress rules (see [ROADMAP.md](ROADMAP.md), Security).
+
+After starting a sandbox on an image outside the catalog, `up` runs
+`command -v` for `agent.command` in it, with the agent's environment. If the
+command is the catalog agent's own binary, it is also asked for its
+`--version`. The session status says whether the CLI was installed by fortling,
+comes from the image, or is missing, and the app's header shows it. A missing
+command is a warning: the sandbox itself works, and `fortling exec` can be used
+to look into it. No answer within 10 seconds counts as not known. The output
+comes from the image, so only an exact version is taken from it. Updates are not
+offered for a CLI the image brings, since fortling cannot replace it there.

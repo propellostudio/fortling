@@ -1,8 +1,8 @@
 //! Whether an image fortling did not build has the agent's CLI (D78).
 //!
-//! fortling installs the CLI only on catalog images (`images`). Any other image
-//! has to bring its own, so `up` looks for it in the running sandbox, with the
-//! environment the agent will get. Nothing runs on the host.
+//! Such an image may bring its own CLI, or have had one added (`images`), so
+//! `up` looks for `agent.command` in the running sandbox, with the environment
+//! the agent will get. Nothing runs on the host.
 
 use std::path::Path;
 use std::time::Duration;
@@ -113,8 +113,8 @@ fn parse(out: &str) -> Option<Found> {
 pub fn missing_warning(program: &str, image: &str) -> String {
     let catalog: Vec<String> = CATALOG.iter().map(|(n, _)| format!("base/{n}")).collect();
     format!(
-        "'{program}' was not found in the image '{image}', so the agent cannot start: set runtime.image \
-         to a catalog image ({}), or to an image that contains it",
+        "'{program}' was not found in the image '{image}', so the agent cannot start: check \
+         agent.command, or set runtime.image to a recommended image ({})",
         catalog.join(", ")
     )
 }

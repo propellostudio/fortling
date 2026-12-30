@@ -121,6 +121,8 @@ impl DockerDriver {
         tracing::info!(image, "pulling image");
         let opts = CreateImageOptions {
             from_image: Some(image.to_string()),
+            // Without a tag or digest the engine pulls every tag.
+            tag: untagged(image).then(|| "latest".to_string()),
             ..Default::default()
         };
         self.docker
@@ -129,6 +131,12 @@ impl DockerDriver {
             .await
             .map_err(|e| DriverError::Runtime(format!("pulling {image}: {e}")))
     }
+}
+
+/// Whether an image reference names neither a tag nor a digest.
+fn untagged(image: &str) -> bool {
+    let name = image.rsplit('/').next().unwrap_or(image);
+    !name.contains(':') && !image.contains('@')
 }
 
 /// No engine answered: the usual cause is that Docker isn't installed or running.
@@ -1107,6 +1115,21 @@ impl SandboxDriver for DockerDriver {
             .inspect_image(tag, None::<bollard::query_parameters::InspectImageOptions>)
             .await
             .is_ok())
+    }
+
+    async fn image_id(&self, image: &str) -> Result<String> {
+        self.ensure_image(image, false).await?;
+        let found = self
+            .docker
+            .inspect_image(
+                image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
+            .await
+            .map_err(map_err)?;
+        found
+            .id
+            .ok_or_else(|| DriverError::Runtime(format!("the engine gave no ID for '{image}'")))
     }
 
     async fn build_image(&self, req: &BuildRequest) -> Result<bool> {

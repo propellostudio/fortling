@@ -770,7 +770,8 @@ impl Daemon {
             approved: Some(repo_spec),
         };
         let agent = &record.applied.agent;
-        if record.image.as_ref().is_some_and(|i| !i.local)
+        // Catalog images are known to have it.
+        if !record.applied.runtime.image.starts_with("base/")
             && let Some(a) = loaded.catalog.agent(&agent.name)
         {
             let launch = launch_of(&record);
