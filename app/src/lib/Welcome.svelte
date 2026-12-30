@@ -5,9 +5,10 @@
 
   let {
     recent,
+    openKey,
     onOpen,
     onRecent,
-  }: { recent: RecentProject[]; onOpen: () => void; onRecent: (r: RecentProject) => void } = $props();
+  }: { recent: RecentProject[]; openKey: string; onOpen: () => void; onRecent: (r: RecentProject) => void } = $props();
 
   let status = $state<Record<string, string>>({});
 
@@ -42,7 +43,7 @@
       </p>
     </div>
     <div class="actions">
-      <button class="btn large primary" onclick={onOpen}>Open Project…<span class="key">⌘O</span></button>
+      <button class="btn large primary" onclick={onOpen}>Open Project…<span class="key">{openKey}</span></button>
       <span class="muted hint">or drop a folder on this window</span>
     </div>
     {#if recent.length}

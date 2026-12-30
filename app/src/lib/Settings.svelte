@@ -34,6 +34,7 @@
     onGithubRepository,
     onGithubDisconnect,
     signInKey = "",
+    open = null,
   }: {
     repo: string;
     name: string;
@@ -52,6 +53,8 @@
     onGithubDisconnect?: () => void;
     /** Changes when the sign-in does: the resolved view is read again (drafts stay). */
     signInKey?: string;
+    /** A section to show; a new object jumps there again. */
+    open?: { section: string } | null;
   } = $props();
 
   let view = $state<SettingsView | null>(null);
@@ -68,6 +71,32 @@
   let saving = $state(false);
   /** The section shown: a top-level field's key, "general" or "resolved". */
   let section = $state("network");
+  $effect(() => {
+    if (open) section = open.section;
+  });
+
+  /** Names for keys that don't read well; the key is shown under the name. */
+  const names: Record<string, string> = {
+    "/preset": "Security preset",
+    "/agent/name": "Agent",
+    "/agent/command": "Command",
+    "/agent/version": "Version",
+    "/agent/env": "Environment variables",
+    "/network/egress/default": "Other hosts",
+    "/network/egress/privateNetworks": "Private network addresses",
+    "/network/egress/allow": "Allowed hosts",
+    "/workspace/mount": "Project folder",
+    "/workspace/readonly": "Extra read-only folders",
+    "/workspace/protected": "Protected paths",
+    "/runtime/driver": "Driver",
+    "/runtime/isolation": "Isolation",
+    "/runtime/image": "Image",
+    "/runtime/resources/cpus": "CPUs",
+    "/runtime/resources/memory": "Memory",
+    "/runtime/resources/timeout": "Stops after",
+    "/preview/ports": "Ports",
+    "/preview/rewriteHost": "Rewrite the Host header",
+  };
   /** Secrets the user's sign-in adds: shown in Secrets, read-only, never saved. */
   let signIn = $derived(signInSecrets(view?.resolved ?? null));
 
@@ -344,7 +373,8 @@
   {@const r = resolved(f)}
   <div class="field" class:changed={changed(f)}>
     <div class="label">
-      <label for={f.key}>{f.label}{changed(f) ? " •" : ""}</label>
+      <label for={f.key}>{names[f.ptr] ?? f.label}{changed(f) ? " •" : ""}</label>
+      {#if names[f.ptr]}<span class="key mono">{f.path.slice(scope === null ? 0 : 2).join(".")}</span>{/if}
       {#if f.description}<span class="desc">{f.description}</span>{/if}
     </div>
     <div class="input">
@@ -589,7 +619,7 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 8px 16px;
+    padding: 6px 12px;
     border-bottom: 1px solid var(--border);
     background: var(--surface);
     flex-wrap: wrap;
@@ -624,8 +654,8 @@
     display: flex;
   }
   nav {
-    flex: 0 0 200px;
-    padding: 16px 10px;
+    flex: 0 0 184px;
+    padding: 12px 8px;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -633,9 +663,10 @@
     background: var(--surface);
   }
   nav button {
-    padding: 10px 12px;
+    padding: 7px 10px;
     border: 0;
-    border-radius: 8px;
+    border-radius: 6px;
+    font-size: 13px;
     background: transparent;
     text-align: left;
     cursor: pointer;
@@ -656,7 +687,7 @@
   }
   main h2 {
     margin: 0 0 6px;
-    font-size: 22px;
+    font-size: 18px;
     font-weight: 600;
   }
   main .lede {
@@ -684,6 +715,10 @@
   }
   .field.changed .label label {
     color: var(--accent);
+  }
+  .key {
+    font-size: 11.5px;
+    color: var(--muted);
   }
   .desc {
     font-size: 12.5px;
@@ -793,11 +828,11 @@
   }
   .savebar {
     flex: none;
-    height: 64px;
+    height: 52px;
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 0 24px;
+    padding: 0 12px;
     border-top: 1px solid var(--border);
     background: var(--surface);
   }

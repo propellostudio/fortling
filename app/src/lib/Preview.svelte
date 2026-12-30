@@ -10,8 +10,18 @@
   import { onDestroy, onMount } from "svelte";
   import { backend, type Bounds, type Preview } from "./backend";
   import { isStale, type Loaded } from "./reload";
+  import Icon from "./Icon.svelte";
 
-  let { session }: { session: string } = $props();
+  let {
+    session,
+    covered,
+    onAsk,
+  }: {
+    session: string;
+    /** Something is drawn over the pane: the webview would show through it. */
+    covered: boolean;
+    onAsk: () => void;
+  } = $props();
 
   let previews = $state<Preview[]>([]);
   let selected = $state<number | null>(null);
@@ -47,7 +57,7 @@
 
   // Keep the native webview in step with the selection.
   $effect(() => {
-    const url = current?.url ?? null;
+    const url = covered ? null : (current?.url ?? null);
     if (!alive || url === shown) return;
     shown = url;
     const op = url ? backend.previewShow(url, bounds()) : backend.previewHide();
@@ -87,63 +97,73 @@
 </script>
 
 <div class="preview">
-  <div class="bar">
-    <button class="iconbtn" aria-label="Reload" disabled={!current} onclick={() => backend.previewReload().catch((e) => (error = String(e)))}>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M20 11a8 8 0 10-2.3 5.7M20 4v7h-7"></path></svg>
-    </button>
-    {#if previews.length}
-      <select aria-label="Dev server" class="mono" bind:value={selected}>
-        {#each previews as p (p.port)}<option value={p.port}>:{p.port}</option>{/each}
-      </select>
-    {:else}
-      <span class="muted waiting">Waiting for a dev server</span>
-    {/if}
-    <span class="spacer"></span>
-    {#if current}
+  {#if current}
+    <div class="bar">
+      <button class="iconbtn" aria-label="Reload" title="Reload" onclick={() => backend.previewReload().catch((e) => (error = String(e)))}>
+        <Icon name="reload" size={15} />
+      </button>
+      {#if previews.length > 1}
+        <select aria-label="Dev server" class="mono" bind:value={selected}>
+          {#each previews as p (p.port)}<option value={p.port}>localhost:{p.port}</option>{/each}
+        </select>
+      {:else}
+        <span class="address mono">localhost:{current.port}</span>
+      {/if}
+      <span class="spacer"></span>
       <label title="Send Host: localhost:{current.port} to the dev server. Turn off for apps that need their real origin.">
         <input type="checkbox" checked={current.rewrite_host} onchange={toggleRewrite} />
         Rewrite host
       </label>
-      <button class="btn small" onclick={() => backend.previewOpenExternal(current!.url).catch((e) => (error = String(e)))}>
-        Open in browser
+      <button
+        class="iconbtn"
+        aria-label="Open in browser"
+        title="Open in browser"
+        onclick={() => backend.previewOpenExternal(current!.url).catch((e) => (error = String(e)))}
+      >
+        <Icon name="external" size={15} />
       </button>
-    {/if}
-  </div>
+    </div>
+  {/if}
   {#if error}<p class="error">{error}</p>{/if}
-  <div class="viewport" bind:this={viewport}>
+  <div class="viewport" class:live={!!current} bind:this={viewport}>
     {#if !current}
-      <p class="placeholder">
-        No dev server yet. When the agent starts one (for example <code>npm run dev</code>), it appears here.
-      </p>
+      <div class="placeholder">
+        <h3>No dev server yet</h3>
+        <p>When the agent starts one, its page opens here and reloads as the code changes.</p>
+        <button class="btn" onclick={onAsk}>Ask the agent to start it</button>
+      </div>
     {/if}
   </div>
 </div>
 
 <style>
   .preview {
+    flex: 1;
     display: flex;
     flex-direction: column;
-    height: 100%;
     min-height: 0;
   }
   .bar {
-    height: 44px;
     flex: none;
+    height: 40px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 10px;
-    border-bottom: 1px solid var(--border-soft);
-    background: var(--surface);
+    gap: 6px;
+    padding: 0 8px;
     font-size: 12px;
   }
-  .bar select {
-    min-height: 32px;
-    min-width: 120px;
-    font-size: 13px;
-  }
-  .waiting {
-    font-size: 13px;
+  .bar select,
+  .address {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    height: 26px;
+    min-height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--sunken);
+    font-size: 12px;
   }
   .spacer {
     flex: 1;
@@ -151,23 +171,42 @@
   label {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
     color: var(--muted);
+    white-space: nowrap;
+  }
+  input {
+    margin: 0;
+    accent-color: var(--accent);
   }
   .viewport {
     flex: 1;
     min-height: 0;
+    display: flex;
+  }
+  /* Keeps the webview inside the pane's rounded corners. */
+  .viewport.live {
+    margin: 0 8px 8px;
+    background: var(--sunken);
   }
   .placeholder {
-    max-width: 340px;
-    margin: 0 auto;
-    padding: 48px 24px;
+    max-width: 320px;
+    margin: auto;
+    padding: 24px;
     text-align: center;
+  }
+  h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .placeholder p {
+    margin: 6px 0 16px;
     line-height: 1.55;
     color: var(--muted);
   }
   .error {
-    margin: 4px 10px;
+    margin: 4px 12px;
     font-size: 12px;
   }
 </style>

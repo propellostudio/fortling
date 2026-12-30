@@ -62,8 +62,13 @@ app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/backend.ts         The only module that talks to the host (IPC today,
                              daemon HTTP for the future web console)
   src/lib/Terminal.svelte    xterm.js agent terminal (untrusted output; D38)
-  src/lib/Preview.svelte     preview pane: tabs per port, the box the preview webview covers
-  src/lib/Activity.svelte    activity drawer: the session log, filters, "allow this host"
+  src/lib/Header.svelte      the top bar: project, profile, agent with Start/Stop, window buttons
+  src/lib/StatusBar.svelte   what the sandbox may reach and runs on
+  src/lib/Palette.svelte     command and project palette
+  src/lib/layout.ts          theme, side panel and shortcuts (D65)
+  src/lib/Preview.svelte     preview tab: the dev server picker, the box the preview webview covers
+  src/lib/Activity.svelte    activity tab: blocked hosts ("Allow"), the session log, filters, search
+  src/lib/activity.ts        the log's wording and grouping
   src/lib/Settings.svelte    settings view: agent.yaml form per scope (base / profile), diff, save
   src/lib/settingsForm.ts    the form's model: fields from the JSON Schema, text ⇄ values, changes
   tests/settingsForm.test.ts its tests (`npm test`, node --test)
@@ -100,7 +105,7 @@ its stdin/stdout.
    connect name:80     ──HTTP─▶  Host allowed? forward, never substitute ───────────▶ host:80
                                  upstream IP loopback/link-local? refuse; private? per spec
  daemon ◀──JSON lines over attached stdin/stdout──▶ proxy: hello, config, ready, events
-   events ─▶ <state>/logs/<id>.jsonl ─▶ fortling logs (M6: activity drawer)
+   events ─▶ <state>/logs/<id>.jsonl ─▶ fortling logs (M6: activity tab)
 ```
 
 Decisions: D29 (topology), D30 (secrets), D31 (CA), D32 (crypto), D33 (control
@@ -205,7 +210,7 @@ layer), `egress` (start-up hosts, no credential), `credentials[]` (`id`,
 catalog is held until the user approves it for that keychain item: the secret
 is bound to approved hosts only, and `up` asks (D51–D53, docs/CATALOG.md).
 
-## Session log and activity drawer
+## Session log and activity tab
 
 ```
  proxy events (dns/tls/http, secret names) ──────────────┐ source egress
@@ -217,7 +222,7 @@ is bound to approved hosts only, and `up` asks (D51–D53, docs/CATALOG.md).
                                                          ▼
                          <state>/logs/<id>.jsonl  ── GET /v1/sessions/{id}/log?tail&type
                                                          │
-             fortling logs [--type …]          app: Activity drawer (polls 2 s, filters)
+             fortling logs [--type …]          app: Activity tab (polls 2 s, filters)
                                                          │ blocked request: "Allow this host"
                      spec::edit::allow_host (text edit, verified) → diff → write if unchanged
                                                          │ widening → approval at up / Start
