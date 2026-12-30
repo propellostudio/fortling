@@ -1,7 +1,7 @@
 <script lang="ts">
   // A window, showing one project (File › New Window for another): a header with the
-  // project switcher and Start/Stop, the agent terminal and the preview side by
-  // side, and a drawer with Activity and Access. Settings is a full view.
+  // project switcher and Start/Stop, the agent terminal beside a panel with
+  // Preview, Activity and Access, and a status bar. Settings is a full view.
   // Connect, approval and the new-agent.yaml review are sheets over the window.
   import {
     backend,
@@ -10,25 +10,33 @@
     type Change,
     type DaemonStatus,
     type InitPreview,
+    type LogEntry,
     type Projects,
     type RecentProject,
     type ResolvedView,
     type SessionStatus,
   } from "./lib/backend";
+  import { summarize } from "./lib/access";
   import AccessSummary from "./lib/AccessSummary.svelte";
+  import { blockedHosts } from "./lib/activity";
   import Activity from "./lib/Activity.svelte";
   import ApproveSheet from "./lib/ApproveSheet.svelte";
   import ConnectSheet from "./lib/ConnectSheet.svelte";
   import GitHubSheet from "./lib/GitHubSheet.svelte";
+  import Header from "./lib/Header.svelte";
   import InitSheet from "./lib/InitSheet.svelte";
   import { choose, customize, type InitChoices } from "./lib/initDraft";
+  import { applyTheme, clampPanel, loadLayout, saveLayout, shortcut, shortcutLabel, type Theme } from "./lib/layout";
+  import Palette, { type Command } from "./lib/Palette.svelte";
   import { pendingNotice } from "./lib/pending";
   import Preview from "./lib/Preview.svelte";
-  import { agentLine, updatable } from "./lib/agentLine";
-  import { duration, phaseLabel } from "./lib/phase";
+  import { updatable } from "./lib/agentLine";
+  import { duration } from "./lib/phase";
   import Settings from "./lib/Settings.svelte";
+  import StatusBar from "./lib/StatusBar.svelte";
   import Terminal from "./lib/Terminal.svelte";
   import Welcome from "./lib/Welcome.svelte";
+  import Icon from "./lib/Icon.svelte";
   import { onMount } from "svelte";
 
   let repo = $state("");
@@ -65,9 +73,34 @@
   /** Start found no agent.yaml, though the project was open: declining keeps it open. */
   let specGone = $state(false);
   let page = $state<"session" | "settings">("session");
-  let drawer = $state<"activity" | "access">("activity");
+  type Tab = "preview" | "activity" | "access";
+  const tabs: { id: Tab; label: string }[] = [
+    { id: "preview", label: "Preview" },
+    { id: "activity", label: "Activity" },
+    { id: "access", label: "Access" },
+  ];
+  let tab = $state<Tab>("activity");
+  /** The person picked a tab: a new dev server doesn't switch away from it. */
+  let tabChosen = false;
+  /** The section Settings shows; a new object jumps there again. */
+  let settingsSection = $state<{ section: string }>({ section: "network" });
+  let layout = $state(loadLayout());
+  let resizing = $state(false);
+  let main = $state<HTMLElement | null>(null);
+  let menu = $state<"project" | "agent" | null>(null);
+  let palette = $state(false);
+  // Polled for the badges while the agent runs.
+  let ports = $state<number[]>([]);
+  let blockedLog = $state<LogEntry[]>([]);
+  let ignored = $state<string[]>([]);
+  /** What Start just did, in the status bar for a few seconds. */
+  let flash = $state<string | null>(null);
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Seconds the sandbox has been starting. */
+  let waited = $state(0);
   let projects = $state<Projects>({ recent: [] });
-  let switcher = $state(false);
+  const mac = navigator.platform.toLowerCase().includes("mac");
+  const openKey = mac ? "⌘O" : "Ctrl+O";
   let terminal = $state<ReturnType<typeof Terminal> | null>(null);
 
   /** Set while the running daemon is another version than the app (after an update). */
@@ -81,6 +114,17 @@
   let sheetOpen = $derived(!!init || (connecting && !!auth) || !!approval);
   let name = $derived(nameOf(dir || repo));
   let agentLabel = $derived(auth?.label ?? (view ? valueAt("/agent/name") : "The agent"));
+  /** Something is drawn over the panes; the preview webview would cover it. */
+  let covered = $derived(sheetOpen || !!githubSheet || !!menu || palette || resizing);
+  let summary = $derived(view ? summarize(view.value) : null);
+  let blocked = $derived(session ? blockedHosts(blockedLog, summary?.hosts ?? [], new Set(ignored)) : []);
+  let starting = $derived(loading && !running && !!view && !sheetOpen);
+  let update = $derived.by(() => {
+    if (!running || !session?.agent_version) return null;
+    if (installed && installed !== session.agent_version) return { version: installed, ready: true };
+    if (latest && latest !== session.agent_version) return { version: latest, ready: false };
+    return null;
+  });
   let chosen = $derived(auth?.credentials.find((c) => c.id === auth!.selected) ?? null);
   let signIn = $derived(
     auth
@@ -93,6 +137,15 @@
   function nameOf(path: string): string {
     return path.split("/").filter(Boolean).pop() ?? path;
   }
+  $effect(() => saveLayout({ ...layout }));
+  $effect(() => applyTheme(layout.theme));
+  $effect(() => {
+    if (!starting) return;
+    waited = 0;
+    const t = setInterval(() => waited++, 1000);
+    return () => clearInterval(t);
+  });
+
   function home(path: string): string {
     return path.replace(/^\/(Users|home)\/[^/]+/, "~");
   }
@@ -110,8 +163,17 @@
     restore();
     checkDaemon();
     // The daemon stops sandboxes and watches agent.yaml on its own: keep up.
-    const poll = setInterval(refreshSession, 2000);
+    const poll = setInterval(() => {
+      refreshSession();
+      refreshBadges();
+    }, 2000);
     offs.push(() => clearInterval(poll));
+    // Captured, so that the terminal doesn't get the app's shortcuts.
+    window.addEventListener("keydown", onKey, true);
+    offs.push(() => window.removeEventListener("keydown", onKey, true));
+    const resized = () => resizePanel(layout.panel);
+    window.addEventListener("resize", resized);
+    offs.push(() => window.removeEventListener("resize", resized));
     // Other windows open projects and restart the daemon too.
     const refocused = () => {
       loadProjects();
@@ -121,6 +183,100 @@
     offs.push(() => window.removeEventListener("focus", refocused));
     return () => offs.forEach((u) => u());
   });
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && menu) menu = null;
+    const action = shortcut(e, mac);
+    if (!action || sheetOpen || githubSheet) return;
+    if (action !== "palette" && (!view || page !== "session")) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (action === "palette") {
+      menu = null;
+      palette = !palette;
+    } else if (action === "panel") togglePanel();
+    else showTab(action);
+  }
+
+  function showTab(next: Tab) {
+    page = "session";
+    tab = next;
+    tabChosen = true;
+    layout.panelOpen = true;
+  }
+
+  function togglePanel() {
+    layout.panelOpen = !layout.panelOpen;
+    tabChosen = true;
+  }
+
+  function openSettings(section: string) {
+    menu = null;
+    settingsSection = { section };
+    page = "settings";
+  }
+
+  function resizePanel(share: number) {
+    if (main) layout.panel = clampPanel(share, main.clientWidth);
+  }
+  function dragStart(e: PointerEvent) {
+    resizing = true;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    e.preventDefault();
+  }
+  function drag(e: PointerEvent) {
+    if (!resizing || !main) return;
+    const r = main.getBoundingClientRect();
+    resizePanel((r.right - e.clientX) / r.width);
+  }
+  function dragKey(e: KeyboardEvent) {
+    const step = e.key === "ArrowLeft" ? 0.03 : e.key === "ArrowRight" ? -0.03 : 0;
+    if (!step) return;
+    e.preventDefault();
+    resizePanel(layout.panel + step);
+  }
+
+  async function refreshBadges() {
+    const id = session?.id;
+    if (!id || !running) {
+      if (ports.length) ports = [];
+      return;
+    }
+    const [log, list] = await Promise.all([
+      backend.sessionLog(id, 200, "blocked").catch(() => blockedLog),
+      backend.previewList(id).catch(() => null),
+    ]);
+    if (session?.id !== id || !running) return;
+    blockedLog = log;
+    if (!list) return;
+    const next = list.previews.map((p) => p.port);
+    // The first dev server shows itself.
+    if (next.length && !ports.length && !tabChosen) {
+      tab = "preview";
+      layout.panelOpen = true;
+    }
+    if (next.join() !== ports.join()) ports = next;
+  }
+
+  /** Forget what the panel showed of the last project. */
+  function resetPanel() {
+    ports = [];
+    blockedLog = [];
+    ignored = [];
+    tab = "activity";
+    tabChosen = false;
+    flash = null;
+  }
+
+  function say(text: string) {
+    flash = text;
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => (flash = null), 6000);
+  }
+
+  function askForDevServer() {
+    terminal?.suggest("Start the dev server in the background and tell me when it is up.");
+  }
 
   // Starts the daemon if it isn't running, and notices one from before an update.
   async function checkDaemon() {
@@ -182,7 +338,7 @@
   }
 
   async function openPath(path: string, p: string) {
-    switcher = false;
+    menu = null;
     // Checked first: a path that cannot be opened leaves the open project as it is.
     try {
       await backend.repoCheck(path);
@@ -219,8 +375,9 @@
     error = null;
     latest = null;
     installed = null;
-    switcher = false;
+    menu = null;
     page = "session";
+    resetPanel();
     backend.projectShow(null).catch(() => {});
     if (forget) backend.projectClosed(null).catch(() => {});
     loadProjects();
@@ -367,7 +524,7 @@
     }
   }
 
-  async function update() {
+  async function updateAgent() {
     if (!session) return;
     updating = true;
     error = null;
@@ -392,7 +549,7 @@
   // Choosing a repo only opens it: its resolved spec, settings and sign-in
   // status. Nothing runs, and no credential is read, until Start.
   async function pick() {
-    switcher = false;
+    menu = null;
     try {
       const picked = await backend.pickRepo();
       if (picked) await openPath(picked, "");
@@ -412,6 +569,7 @@
     if (session && sessionRepo !== repo) {
       session = null;
       notes = [];
+      resetPanel();
     }
     if (!repo) {
       view = null;
@@ -444,7 +602,10 @@
         if (s) {
           session = s;
           sessionRepo = repo;
-          if (s.phase === "running") checkUpdates(s);
+          if (s.phase === "running") {
+            checkUpdates(s);
+            refreshBadges();
+          }
         }
       }
     } catch (err) {
@@ -543,10 +704,14 @@
         approval = { changes: r.changes, digest: r.digest };
         return;
       }
-      notes = [...r.actions.filter((a) => a !== "no changes"), ...r.warnings];
+      notes = r.warnings;
+      // Routine: the egress allowlist is in Access.
+      const done = r.actions.filter((a) => a !== "no changes" && !a.startsWith("egress proxy:")).join(", ");
+      if (done) say(done.charAt(0).toUpperCase() + done.slice(1));
       session = r.session;
       sessionRepo = repo;
       checkUpdates(r.session);
+      refreshBadges();
     } catch (err) {
       error = String(err);
     } finally {
@@ -561,110 +726,125 @@
     try {
       session = await backend.sessionStop(session.id);
       notes = [];
+      ports = [];
     } catch (err) {
       error = String(err);
     } finally {
       loading = false;
     }
   }
+  let commands = $derived.by(() => {
+    const list: Command[] = [];
+    const add = (group: string, label: string, run: () => void, key?: string) => list.push({ group, label, run, key });
+    const inSession = !!view && page === "session";
+    if (inSession) {
+      if (running) {
+        add("Agent", "Attach files…", () => terminal?.pickFiles());
+        if (!ports.length) add("Agent", "Ask it to start the dev server", askForDevServer);
+        add("Agent", "Stop", stop);
+      } else if (!loading && !sheetOpen) {
+        add("Agent", startLabel, () => start(null));
+      }
+      for (const t of tabs) add("View", `Show ${t.label.toLowerCase()}`, () => showTab(t.id), shortcutLabel(t.id, mac));
+      add("View", layout.panelOpen ? "Hide the side panel" : "Show the side panel", togglePanel, shortcutLabel("panel", mac));
+    }
+    if (auth) add("Agent", "Change sign-in…", openConnect);
+    if (github) add("Agent", "Change GitHub connection…", () => (githubSheet = "edit"));
+    if (inSession) {
+      const sections = { network: "Network", secrets: "Secrets", workspace: "Files", runtime: "Machine", agent: "Agent", resolved: "Resolved spec" };
+      for (const [section, label] of Object.entries(sections)) add("Settings", label, () => openSettings(section));
+    }
+    add("Project", "Open project…", pick, openKey);
+    for (const r of projects.recent.filter((r) => r.repo !== dir)) {
+      add("Project", `Open ${nameOf(r.repo)}`, () => openPath(r.repo, r.profile ?? ""));
+    }
+    if (repo) add("Project", "Close project", () => closeProject(true));
+    const themes: [Theme, string][] = [["dark", "Dark theme"], ["light", "Light theme"], ["system", "Theme follows the system"]];
+    for (const [theme, label] of themes) if (theme !== layout.theme) add("View", label, () => (layout.theme = theme));
+    return list;
+  });
 </script>
 
 <div class="shell">
-  <header>
-    <svg class="logo" width="22" height="22" viewBox="0 0 32 32" fill="var(--accent)" aria-hidden="true"><path fill-rule="evenodd" d="M3 8h6v4h4V8h6v4h4V8h6v21H3zM12 29v-6a4 4 0 0 1 8 0v6z"></path></svg>
-    {#if repo}
-      <div class="switcher">
-        <button class="project" aria-haspopup="menu" aria-expanded={switcher} onclick={() => (switcher = !switcher)}>
-          <span class="pname">{name}</span>
-          <span class="ppath mono">{home(dir || repo)}</span>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
-        </button>
-        {#if switcher}
-          <button class="backdrop" aria-label="Close menu" onclick={() => (switcher = false)}></button>
-          <div class="menu" role="menu">
-            <button role="menuitem" onclick={pick}>Open Project…<span class="muted">⌘O</span></button>
-            {#each projects.recent.filter((r) => r.repo !== dir) as r (r.repo)}
-              <button role="menuitem" onclick={() => openPath(r.repo, r.profile ?? "")}>
-                {nameOf(r.repo)}<span class="muted mono">{home(r.repo)}</span>
-              </button>
-            {/each}
-            <hr />
-            <button role="menuitem" onclick={() => closeProject(true)}>Close Project</button>
-          </div>
-        {/if}
-      </div>
-      {#if profiles.length && view}
-        <label class="profile muted">
-          Profile
-          <select bind:value={profile} onchange={openOnly} disabled={loading}>
-            <option value="">None</option>
-            {#each profiles as p}<option value={p}>{p}</option>{/each}
-          </select>
-        </label>
-      {/if}
-    {:else}
-      <span class="brand">fortling</span>
-      <span class="muted small">No project open</span>
-    {/if}
-    <span class="spacer"></span>
-    {#if view}
-      <span class="status">
-        {#if loading && !running}
-          <span class="dot busy"></span>Starting…
-        {:else if running}
-          <span class="dot running"></span>Running
-        {:else}
-          <span class="dot"></span>{phaseLabel(session?.phase)}
-        {/if}
-      </span>
-      {#if running && session}
-        <span class="muted small">
-          {agentLine(agentLabel, session, chosen?.stored ? chosen.label : null)}
-        </span>
-        {#if auth}<button class="linkbtn" onclick={openConnect}>Change sign-in</button>{/if}
-        {#if installed && installed !== session.agent_version}
-          <button class="linkbtn" onclick={() => start(null)} disabled={loading}>Restart to use {installed}</button>
-        {:else if latest && session.agent_version && latest !== session.agent_version}
-          <button class="linkbtn" onclick={update} disabled={updating}>
-            {updating ? `Installing ${latest}…` : `Update to ${latest}`}
-          </button>
-        {/if}
-        <button class="btn" onclick={stop} disabled={loading}>Stop</button>
-      {:else}
-        <button class="btn primary" onclick={() => start(null)} disabled={loading || sheetOpen}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>
-          {loading ? "Starting…" : startLabel}
-        </button>
-      {/if}
-    {/if}
-  </header>
+  <Header
+    {repo}
+    {dir}
+    {name}
+    recent={projects.recent}
+    {profiles}
+    bind:profile
+    ready={!!view}
+    {session}
+    {running}
+    {loading}
+    startDisabled={loading || sheetOpen}
+    {startLabel}
+    {agentLabel}
+    {auth}
+    {github}
+    {update}
+    {updating}
+    inSettings={page === "settings"}
+    panelOpen={layout.panelOpen}
+    bind:menu
+    {mac}
+    {openKey}
+    onOpen={pick}
+    onRecent={(r: RecentProject) => openPath(r.repo, r.profile ?? "")}
+    onCloseProject={() => closeProject(true)}
+    onProfile={openOnly}
+    onStart={() => start(null)}
+    onStop={stop}
+    onUpdate={updateAgent}
+    onSignIn={openConnect}
+    onGithub={() => (githubSheet = "edit")}
+    onSettings={() => (page === "settings" ? (page = "session") : openSettings("network"))}
+    onAgentSettings={() => openSettings("agent")}
+    onCommands={() => (palette = true)}
+    onPanel={togglePanel}
+  />
 
   {#if error || notes.length || outdated || pending}
-    <div class="banner" role="status">
+    <div class="banners" role="status">
       {#if outdated && restarted}
-        <p class="note">Quit and reopen fortling to finish updating to {outdated.daemon}.</p>
+        <div class="banner"><p>Quit and reopen fortling to finish updating to {outdated.daemon}.</p></div>
       {:else if outdated}
-        <p class="note">
-          fortling was updated to {outdated.app}, but {outdated.daemon} is still running in the background. Restarting it
-          interrupts running agents; their sandboxes and files stay.
-          <button class="linkbtn" onclick={restartDaemon} disabled={loading}>Restart now</button>
-        </p>
+        <div class="banner">
+          <p>
+            fortling was updated to {outdated.app}, but {outdated.daemon} is still running in the background. Restarting it
+            interrupts running agents; their sandboxes and files stay.
+          </p>
+          <button class="btn small" onclick={restartDaemon} disabled={loading}>Restart now</button>
+        </div>
       {/if}
-      {#if error}<p class="error">{error}</p>{/if}
+      {#if error}
+        <div class="banner bad">
+          <Icon name="warning" />
+          <p>{error}</p>
+          <button class="iconbtn" aria-label="Dismiss" onclick={() => (error = null)}><Icon name="close" size={14} /></button>
+        </div>
+      {/if}
       {#if pending}
-        <p class="note">
-          {pending.text}
+        <div class="banner warn">
+          <Icon name="warning" />
+          <p>{pending.text}</p>
           {#if pending.action}
-            <button class="linkbtn" onclick={() => start(null)} disabled={loading || sheetOpen}>{pending.action}</button>
+            <button class="btn small" onclick={() => start(null)} disabled={loading || sheetOpen}>{pending.action}</button>
           {/if}
-        </p>
+        </div>
       {/if}
-      {#each notes as n}<p class="note">{n}</p>{/each}
+      {#if notes.length}
+        <div class="banner warn">
+          <Icon name="warning" />
+          <p>{notes.join("\n")}</p>
+          <button class="iconbtn" aria-label="Dismiss" onclick={() => (notes = [])}><Icon name="close" size={14} /></button>
+        </div>
+      {/if}
     </div>
   {/if}
 
   {#if !repo}
-    <Welcome recent={projects.recent} onOpen={pick} onRecent={(r: RecentProject) => openPath(r.repo, r.profile ?? "")} />
+    <Welcome recent={projects.recent} {openKey} onOpen={pick} onRecent={(r: RecentProject) => openPath(r.repo, r.profile ?? "")} />
   {:else if init && customizing}
     <Settings
       {repo}
@@ -698,93 +878,153 @@
       onSignIn={auth ? openConnect : undefined}
       onGithub={github ? () => (githubSheet = "edit") : undefined}
       {github}
+      open={settingsSection}
       onGithubRepository={githubChanged}
       onGithubDisconnect={() => setGithub(false, null)}
       signInKey={`${auth?.selected ?? ""}:${auth?.credentials.map((c) => c.stored).join(",") ?? ""}:${github?.connected ?? ""}`}
     />
   {:else}
-    <main>
-      <section class="terminal" aria-label="Agent terminal">
+    <main class:resizing bind:this={main}>
+      <section class="pane terminal" aria-label="Agent terminal">
         {#if running && session}
           {#key session.id}
             <Terminal bind:this={terminal} session={session.id} />
           {/key}
         {:else}
           <div class="empty">
-            <h2>{loading ? "Starting the sandbox…" : expired ? "Time limit reached" : `${agentLabel} runs here`}</h2>
-            <p>
-              {#if loading}
-                The first start builds the image, which takes a minute or two.
-              {:else if expired && session}
-                The sandbox was stopped after {duration(session.timeout_secs)}, the limit set by
-                runtime.resources.timeout. Your project files are unchanged. Restart starts the sandbox and
-                {agentLabel} again.
-              {:else if session?.phase === "stopped"}
-                The sandbox is stopped. Click Start to run it again.
-              {:else if view}
-                Click Start to create the sandbox and open {agentLabel} in it. The first start builds the image, which
-                takes a minute or two.
+            {#if starting}
+              <h2>
+                <span class="dot busy"></span>Starting the sandbox
+                <span class="mono waited">{Math.floor(waited / 60)}:{String(waited % 60).padStart(2, "0")}</span>
+              </h2>
+              <p>The first start builds the image, which takes a minute or two. Later starts take seconds.</p>
+            {:else if view && summary}
+              <h2>
+                {expired ? "Time limit reached" : session?.phase === "stopped" ? "The sandbox is stopped" : `${agentLabel} runs here`}
+              </h2>
+              {#if expired && session}
+                <p>
+                  The sandbox was stopped after {duration(session.timeout_secs)}, the limit set by
+                  runtime.resources.timeout. Your project files are unchanged. Restart starts the sandbox and
+                  {agentLabel} again.
+                </p>
               {:else}
-                This project needs an agent.yaml before its agent can run.
+                <p>Start runs it in a sandbox on this computer, with only this:</p>
               {/if}
-            </p>
-            {#if expired && !loading}
-              <button class="btn primary" onclick={() => start(null)} disabled={sheetOpen}>Restart</button>
-            {/if}
-            {#if specGone && !init && !loading}
-              <button class="btn" onclick={offerSpec}>Create agent.yaml…</button>
+              <dl>
+                <dt>Files</dt>
+                <dd>{summary.files}</dd>
+                <dt>Network</dt>
+                <dd>{summary.network}</dd>
+                <dt>Machine</dt>
+                <dd>{summary.machine}</dd>
+              </dl>
+              <div class="go">
+                <button class="btn primary" onclick={() => start(null)} disabled={loading || sheetOpen}>
+                  {startLabel} {agentLabel}
+                </button>
+                <button class="btn quiet" onclick={() => openSettings("network")}>Change access</button>
+                {#if specGone && !init && !loading}
+                  <button class="btn" onclick={offerSpec}>Create agent.yaml…</button>
+                {/if}
+              </div>
+            {:else}
+              <h2>{agentLabel} runs here</h2>
+              <p>This project needs an agent.yaml before its agent can run.</p>
+              {#if specGone && !init && !loading}
+                <div class="go"><button class="btn" onclick={offerSpec}>Create agent.yaml…</button></div>
+              {/if}
             {/if}
           </div>
         {/if}
       </section>
-      <section class="preview" aria-label="Preview">
-        {#if running && session && !sheetOpen && !switcher}
-          {#key session.id}
-            <Preview session={session.id} />
-          {/key}
-        {:else}
-          <p class="empty-note">
-            {expired
-              ? "The sandbox reached its time limit, so its dev servers stopped."
-              : "When the agent starts a dev server, its page shows up here."}
-          </p>
-        {/if}
-      </section>
+      {#if layout.panelOpen}
+        <!-- A focusable separator is the ARIA splitter pattern. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+        <div
+          class="splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the side panel"
+          aria-valuenow={Math.round(layout.panel * 100)}
+          tabindex="0"
+          onpointerdown={dragStart}
+          onpointermove={drag}
+          onpointerup={() => (resizing = false)}
+          onpointercancel={() => (resizing = false)}
+          ondblclick={() => resizePanel(0.4)}
+          onkeydown={dragKey}
+        ></div>
+        <section class="pane side" aria-label="Side panel" style:flex-basis="{layout.panel * 100}%">
+          <div class="tabs" role="tablist">
+            {#each tabs as t}
+              <button role="tab" aria-selected={tab === t.id} title="{t.label} ({shortcutLabel(t.id, mac)})" onclick={() => showTab(t.id)}>
+                {t.label}
+                {#if t.id === "preview" && ports.length}
+                  <span class="count live">:{ports[0]}{ports.length > 1 ? ` +${ports.length - 1}` : ""}</span>
+                {/if}
+                {#if t.id === "activity" && blocked.length}
+                  <span class="count warn">{blocked.length} blocked</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+          {#if tab === "preview"}
+            {#if running && session}
+              {#key session.id}
+                <Preview session={session.id} {covered} onAsk={askForDevServer} />
+              {/key}
+            {:else}
+              <p class="hint">
+                {expired
+                  ? "The sandbox reached its time limit, so its dev servers stopped."
+                  : "When the agent starts a dev server, its page opens here."}
+              </p>
+            {/if}
+          {:else if tab === "activity"}
+            {#if session}
+              {#key session.id}
+                <Activity
+                  session={session.id}
+                  {repo}
+                  profile={profile || null}
+                  {blocked}
+                  onIgnore={(host) => (ignored = [...ignored, host])}
+                  onAllowed={afterSaved}
+                  onGithub={github && !github.connected ? () => (githubSheet = "edit") : undefined}
+                />
+              {/key}
+            {:else}
+              <p class="hint">Commands, file changes and network requests show up here once the agent starts.</p>
+            {/if}
+          {:else if view}
+            <div class="scroll">
+              {#each view.warnings as w}<p class="note">{w}</p>{/each}
+              <AccessSummary value={view.value} variant="panel" {signIn} onEdit={openSettings} />
+            </div>
+          {:else}
+            <p class="hint">Open a project with an agent.yaml to see what its sandbox may do.</p>
+          {/if}
+        </section>
+      {/if}
     </main>
 
-    <footer aria-label="Session drawer">
-      <div class="tabs" role="tablist">
-        <button role="tab" aria-selected={drawer === "activity"} class:active={drawer === "activity"} onclick={() => (drawer = "activity")}>Activity</button>
-        <button role="tab" aria-selected={drawer === "access"} class:active={drawer === "access"} onclick={() => (drawer = "access")}>Access</button>
-        <button role="tab" aria-selected="false" onclick={() => (page = "settings")} disabled={!view}>Settings</button>
-      </div>
-      <div class="drawer">
-        {#if drawer === "activity"}
-          {#if session}
-            {#key session.id}
-              <Activity
-                session={session.id}
-                {repo}
-                profile={profile || null}
-                onAllowed={afterSaved}
-                onGithub={github && !github.connected ? () => (githubSheet = "edit") : undefined}
-              />
-            {/key}
-          {:else}
-            <p class="muted pad">Start the agent to see what it does: commands, file changes, network requests.</p>
-          {/if}
-        {:else if view}
-          <div class="pad">
-            {#each view.warnings as w}<p class="note">{w}</p>{/each}
-            <AccessSummary value={view.value} variant="cards" {signIn} />
-          </div>
-        {:else}
-          <p class="muted pad">Open a project with an agent.yaml to see what its sandbox may do.</p>
-        {/if}
-      </div>
-    </footer>
+    {#if view}
+      <StatusBar
+        value={view.value}
+        blocked={blocked.length}
+        {flash}
+        onAccess={() => showTab("access")}
+        onBlocked={() => showTab("activity")}
+        onMachine={() => openSettings("runtime")}
+      />
+    {/if}
   {/if}
 </div>
+
+{#if palette}
+  <Palette {commands} onClose={() => (palette = false)} />
+{/if}
 
 {#if init && !customizing}
   <InitSheet
@@ -836,222 +1076,204 @@
     flex-direction: column;
     height: 100vh;
   }
-  header {
-    height: 56px;
+  .banners {
     flex: none;
     display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 0 16px;
-    border-bottom: 1px solid var(--border);
-    background: var(--surface);
+    flex-direction: column;
+    gap: 6px;
+    padding: 0 8px 8px;
   }
-  .logo {
-    flex: none;
-  }
-  .brand {
-    font-weight: 600;
-    font-size: 15px;
-  }
-  .small {
-    font-size: 13px;
-  }
-  .spacer {
-    flex: 1;
-  }
-  .switcher {
-    position: relative;
-    min-width: 0;
-  }
-  .project {
+  .banner {
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 40px;
-    max-width: 480px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    cursor: pointer;
-  }
-  .project:hover {
-    background: var(--sunken);
-  }
-  .pname {
-    font-weight: 600;
-    font-size: 15px;
-  }
-  .ppath {
-    font-size: 12px;
-    color: var(--muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 19;
-    border: 0;
-    background: transparent;
-  }
-  .menu {
-    position: absolute;
-    top: 44px;
-    left: 0;
-    z-index: 20;
-    min-width: 300px;
-    padding: 6px;
-    display: flex;
-    flex-direction: column;
-    background: var(--surface);
+    min-height: 36px;
+    padding: 4px 6px 4px 12px;
     border: 1px solid var(--border);
-    border-radius: 10px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
-  }
-  .menu button {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 9px 10px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    text-align: left;
-    cursor: pointer;
-  }
-  .menu button:hover {
-    background: var(--sunken);
-  }
-  .menu .mono {
-    font-size: 12px;
-  }
-  .menu hr {
-    width: 100%;
-    margin: 4px 0;
-    border: 0;
-    border-top: 1px solid var(--border-soft);
-  }
-  .profile {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-  }
-  .profile select {
-    min-height: 32px;
-    color: var(--fg);
-  }
-  .status {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    white-space: nowrap;
-  }
-  .banner {
-    flex: none;
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--border);
+    border-radius: 8px;
     background: var(--surface);
-    font-size: 13px;
   }
   .banner p {
-    margin: 0;
+    flex: 1;
+    margin: 4px 0;
+    color: var(--fg);
+    white-space: pre-line;
+    overflow-wrap: anywhere;
   }
-  .note {
+  .banner.warn {
     color: var(--warn);
-    margin: 0 0 4px;
+    border-color: var(--warn-border);
+    background: var(--warn-soft);
+  }
+  .banner.bad {
+    color: var(--danger);
+    border-color: var(--danger);
   }
   main {
     flex: 1;
     min-height: 0;
     display: flex;
+    padding: 0 8px;
   }
-  .terminal {
-    flex: 1 1 50%;
-    min-width: 0;
-    background: var(--term-bg);
-    color: var(--term-fg);
-    overflow: hidden;
+  /* Without a status bar below, the panes keep the same margin. */
+  main:last-child {
+    padding-bottom: 8px;
   }
-  .empty {
-    height: 100%;
-    max-width: 420px;
-    margin: 0 auto;
-    padding: 32px;
+  main.resizing {
+    cursor: col-resize;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .pane {
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    gap: 10px;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .terminal {
+    flex: 1 1 0;
+    background: var(--term-bg);
+    color: var(--term-fg);
+  }
+  .side {
+    flex: 0 0 40%;
+  }
+  .splitter {
+    position: relative;
+    flex: 0 0 8px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .splitter::after {
+    content: "";
+    position: absolute;
+    inset: calc(50% - 16px) 3px;
+    border-radius: 2px;
+    background: var(--field-border);
+  }
+  .splitter:hover::after,
+  .splitter:focus-visible::after,
+  .resizing .splitter::after {
+    background: var(--accent);
+  }
+  .splitter:focus-visible {
+    outline: 0;
+  }
+  .empty {
+    width: 100%;
+    max-width: 480px;
+    margin: auto;
+    padding: 32px;
+    overflow: auto;
   }
   .empty h2 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     margin: 0;
-    font-size: 16px;
+    font-size: 17px;
     font-weight: 600;
     color: #f2f3ee;
   }
+  .waited {
+    font-weight: 400;
+    color: var(--term-muted);
+  }
   .empty p {
-    margin: 0;
+    margin: 8px 0 0;
     line-height: 1.55;
     color: var(--term-muted);
   }
-  .preview {
-    flex: 1 1 50%;
-    min-width: 0;
-    border-left: 1px solid var(--border);
-    background: var(--sunken);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
+  .empty dl {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 8px 12px;
+    margin: 18px 0 0;
   }
-  .empty-note {
+  .empty dt {
+    color: var(--term-muted);
+  }
+  .empty dd {
+    margin: 0;
+  }
+  .go {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 22px;
+  }
+  /* The terminal pane is dark in both themes. */
+  .go .btn:not(.primary) {
+    color: var(--term-fg);
+    background: transparent;
+  }
+  .go .btn:not(.primary):hover {
+    background: var(--term-raised);
+  }
+  .tabs {
+    flex: none;
+    display: flex;
+    gap: 2px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .tabs button {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 38px;
+    margin-bottom: -1px;
+    padding: 0 9px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .tabs button:hover {
+    color: var(--fg);
+  }
+  .tabs button[aria-selected="true"] {
+    color: var(--fg);
+    border-bottom-color: var(--accent);
+  }
+  .tabs button:focus-visible {
+    outline-offset: -3px;
+  }
+  .count {
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .count.live {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .count.warn {
+    color: var(--warn);
+    background: var(--warn-badge);
+  }
+  .hint {
+    max-width: 300px;
     margin: auto;
-    max-width: 320px;
-    padding: 32px;
+    padding: 24px;
     text-align: center;
     line-height: 1.55;
     color: var(--muted);
   }
-  footer {
-    height: 260px;
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    border-top: 1px solid var(--border);
-    background: var(--surface);
-  }
-  .tabs {
-    display: flex;
-    gap: 4px;
-    padding: 4px 12px 0;
-    border-bottom: 1px solid var(--border-soft);
-  }
-  .tabs button {
-    padding: 10px 12px;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    background: transparent;
-    font-size: 13px;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .tabs button.active {
-    font-weight: 600;
-    color: var(--fg);
-    border-bottom-color: var(--accent);
-  }
-  .drawer {
+  .scroll {
     flex: 1;
     min-height: 0;
     overflow: auto;
-    display: flex;
-    flex-direction: column;
   }
-  .pad {
-    padding: 16px 20px;
-    margin: 0;
+  .note {
+    margin: 12px 16px 0;
+    color: var(--warn);
   }
 </style>

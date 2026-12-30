@@ -119,7 +119,7 @@ that **tighten** access apply immediately. (Implemented in M1/M2.)
 `workspace.protected` in every preset. `protected: []` opts out and triggers a
 warning. Changes to other files the host commonly runs (`.envrc`,
 `.vscode/tasks.json`, `.devcontainer/*`, `package.json` scripts) are not blocked.
-They are logged as a distinct `host-exec-file` event, which the activity drawer
+They are logged as a distinct `host-exec-file` event, which the Activity tab
 highlights. (M6)
 
 ## D13. Preview Host rewrite: on by default, per-preview toggle
@@ -427,7 +427,7 @@ A proxy that restarts has no config, and refuses everything until the daemon
 log `<state>/logs/<id>.jsonl` (0600) as `{"ts", "source": "egress", "kind":
 "dns"|"tls"|"http"|"warning", …}`. They record host, rule, status and secret
 *names*; paths are logged without query strings. `fortling logs` shows them. M6
-builds the activity drawer on this log.
+builds the activity view on this log.
 
 The driver interface gains `NetworkSpec::Proxied { image, scratch_dir }`,
 `SandboxInfo.proxy` and `proxy_channel()`. These replace the never-implemented
@@ -866,7 +866,7 @@ each line stamped by the daemon with `ts` and `source`:
 
 - `egress`: the proxy's DNS, TLS and HTTP events, allowed and blocked with the
   rule that decided, and the names of secrets swapped into a request (never
-  values). Secret use is not a separate entry: the drawer's "Secrets" filter is
+  values). Secret use is not a separate entry: the Activity tab's "Secrets" filter is
   the requests that carried one.
 - `fortling`: what the daemon itself saw: `fortling exec` commands, and the agent
   starting and exiting (with its exit code).
@@ -1052,16 +1052,26 @@ placeholder domain (ROADMAP, Project URL).
 
 There is no automatic migration from `agentd`: nothing was released under that name.
 
-## D65. App layout: terminal and preview side by side; sign-in and approvals are sheets
+## D65. App layout: terminal beside a side panel; sign-in and approvals are sheets
 
-The window has a header with a project switcher, status and
-Start/Stop; the agent terminal and the preview side by side; a drawer with
-Activity and Access (the resolved spec in plain words, `lib/access.ts`); and
-Settings as a full view with sections and a row editor for lists. Connect,
-approval and the new-agent.yaml review were text drawn in the terminal pane;
-they are now sheets over the window. The preview is a separate native webview
-drawn above the page (D44), so it is hidden while a sheet, the project menu or
-Settings is open; otherwise it would show through.
+The window has a header with a project switcher, the agent with Start/Stop,
+and buttons for commands, Settings and the side panel; the agent terminal
+beside a resizable panel with Preview, Activity and Access (the resolved spec
+in plain words, `lib/access.ts`); and a status bar with what the sandbox may
+reach and runs on. Settings is a full view with sections and a row editor for
+lists. Connect, approval and the new-agent.yaml review were text drawn in the
+terminal pane; they are now sheets over the window. The preview is a separate
+native webview drawn above the page (D44), so it is hidden while a sheet, a
+menu or the command palette is open, while the panel is being resized, and
+when another tab or Settings is showing; otherwise it would show through.
+
+Messages above the panes are only those that need attention: errors, warnings,
+and agent.yaml changes or daemon updates waiting for a restart. What Start did
+shows in the status bar for a few seconds. The theme is dark unless light, or
+following the system, is chosen in the command palette; the theme and panel
+size are kept in the webview's local storage. Shortcuts for the panel's tabs
+are ⌘1–3 on macOS, which takes ⇧⌘3 for screenshots, and Ctrl+Shift+1–3
+elsewhere, where Ctrl alone belongs to the agent.
 
 Also new: the last 8 projects opened are listed on the welcome screen and in
 the project menu (with Running from the daemon's session list); a project that

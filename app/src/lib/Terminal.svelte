@@ -8,6 +8,7 @@
   import "@xterm/xterm/css/xterm.css";
   import { backend, type TermEvent } from "./backend";
   import { isShiftEnter, NEWLINE } from "./keys";
+  import Icon from "./Icon.svelte";
 
   let { session }: { session: string } = $props();
 
@@ -21,6 +22,7 @@
   let attaching = false;
   /** Dropped files that may hold credentials, waiting for the person. */
   let ask = $state<{ paths: string[]; names: string[] } | null>(null);
+  let selected = $state(false);
 
   let term: Terminal;
   let fit: FitAddon;
@@ -101,7 +103,24 @@
 
   async function copySelection() {
     const text = term.getSelection();
-    if (text) await navigator.clipboard.writeText(text);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      say("Copied", 1500);
+    } catch (err) {
+      say(`Not copied: ${err}`);
+    }
+    term.focus();
+  }
+
+  /** Type a prompt for the agent; Enter stays with the person. */
+  export function suggest(prompt: string) {
+    if (!running) {
+      say("The agent is not running");
+      return;
+    }
+    term.paste(prompt);
+    term.focus();
   }
 
   // The agent cannot see the clipboard: copy its image or files into the sandbox
@@ -145,7 +164,7 @@
     term.paste(`${typed} `);
   }
 
-  async function pickFiles() {
+  export async function pickFiles() {
     try {
       const paths = await backend.pickFiles();
       if (paths.length) await attach(paths);
@@ -220,14 +239,35 @@
   onMount(() => {
     term = new Terminal({
       cursorBlink: true,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, "DejaVu Sans Mono", monospace',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, "JetBrains Mono", "Cascadia Code", "DejaVu Sans Mono", monospace',
       fontSize: 13,
       scrollback: 10_000,
       macOptionIsMeta: true,
       allowProposedApi: false,
       // Links printed by the sandbox (OSC 8 or plain URLs) do nothing on click.
       linkHandler: { activate: () => {} },
-      theme: { background: "#121417", foreground: "#d7dad0", cursor: "#d7dad0" },
+      theme: {
+        background: "#121417",
+        foreground: "#d7dad0",
+        cursor: "#d7dad0",
+        selectionBackground: "#2f5f59",
+        black: "#2a2f34",
+        red: "#f0776c",
+        green: "#6fc28b",
+        yellow: "#e3b565",
+        blue: "#7aa7e8",
+        magenta: "#c792d9",
+        cyan: "#5fc3bd",
+        white: "#d7dad0",
+        brightBlack: "#848c88",
+        brightRed: "#ff9a90",
+        brightGreen: "#93d9a9",
+        brightYellow: "#f2cc87",
+        brightBlue: "#a0c2f3",
+        brightMagenta: "#dcb2e9",
+        brightCyan: "#8bdad5",
+        brightWhite: "#f5f6f2",
+      },
     });
     fit = new FitAddon();
     term.loadAddon(fit);
@@ -241,6 +281,7 @@
       }
       send(encoder.encode(d));
     });
+    term.onSelectionChange(() => (selected = term.hasSelection()));
     term.onBinary((d) => send(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)));
     term.onResize(({ cols, rows }) => {
       if (handle !== null) backend.terminalResize(handle, cols, rows).catch(() => {});
@@ -293,25 +334,31 @@
 
 <div class="wrap">
   <div class="bar">
-    <span class="dot" class:on={running}></span>
-    <span>{status}</span>
-    {#if !running && status === "exited"}
-      <span class="muted">
-        {exitCode === null ? "" : `code ${exitCode} · `}press Enter or
-      </span>
-      <button onclick={restart}>Restart agent</button>
-    {/if}
-    {#if ask}
+    {#if error}
+      <span class="text error" title={error}>{error}</span>
+    {:else if ask}
       {@const paths = ask.paths}
-      <span class="notice" role="alert">{listed(ask.names)} may hold credentials the agent could read.</span>
+      <span class="text" role="alert">{listed(ask.names)} may hold credentials the agent could read.</span>
       <button onclick={() => attach(paths, true)}>Attach anyway</button>
       <button onclick={() => (ask = null)}>Cancel</button>
+    {:else if notice}
+      <span class="text" role="status" title={notice}>{notice}</span>
+    {:else if !running && status === "exited"}
+      <span class="text">The agent exited{exitCode === null ? "" : ` with code ${exitCode}`}.</span>
+      <button onclick={restart}>Restart agent<kbd>Enter</kbd></button>
+    {:else}
+      <span class="text muted">{running ? "Terminal" : status}</span>
     {/if}
-    {#if notice}<span class="notice" role="status">{notice}</span>{/if}
-    {#if running}
-      <button class="attach" onclick={pickFiles} title="Give the agent files. You can also drop or paste them, folders too.">Attach…</button>
+    {#if selected}
+      <button onpointerdown={(e) => e.preventDefault()} onclick={copySelection}>
+        <Icon name="copy" size={14} />Copy<kbd>{isMac ? "⌘C" : "Ctrl+Shift+C"}</kbd>
+      </button>
     {/if}
-    {#if error}<span class="error" title={error}>{error}</span>{/if}
+    {#if running && !ask}
+      <button onclick={pickFiles} title="Give the agent files. You can also drop or paste them, folders too.">
+        <Icon name="clip" size={14} />Attach
+      </button>
+    {/if}
   </div>
   <div class="term" bind:this={el}></div>
 </div>
@@ -324,51 +371,54 @@
     min-height: 0;
   }
   .bar {
+    flex: none;
+    height: 39px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    font-size: 12px;
-    color: var(--term-fg);
-    border-bottom: 1px solid #2a2a2a;
+    gap: 6px;
+    padding: 0 6px 0 14px;
+    border-bottom: 1px solid var(--term-border);
   }
-  .bar button {
-    height: 26px;
-    padding: 0 10px;
-    font-size: 12px;
-    border: 1px solid #444;
-    border-radius: 6px;
-    background: transparent;
-    cursor: pointer;
-  }
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #666;
-  }
-  .dot.on {
-    background: #30d158;
-  }
-  .attach {
-    margin-left: auto;
-    flex: none;
-  }
-  .notice {
-    opacity: 0.8;
-  }
-  .muted {
-    opacity: 0.7;
-  }
-  .error {
-    color: #ff6961;
+  .text {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .muted {
+    color: var(--term-muted);
+    font-weight: 500;
+  }
+  .error {
+    color: #ff8a80;
+  }
+  button {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 26px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--term-fg);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  button:hover {
+    background: var(--term-raised);
+  }
+  kbd {
+    color: var(--term-muted);
+    border-color: var(--term-border);
+  }
   .term {
     flex: 1;
     min-height: 0;
-    padding: 4px 0 0 6px;
+    padding: 10px 4px 8px 14px;
   }
 </style>
