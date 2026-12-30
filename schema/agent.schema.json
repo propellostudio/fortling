@@ -75,7 +75,7 @@
           "description": "Isolation tier. 'microvm' is reserved and not yet supported.",
           "enum": ["container", "gvisor"]
         },
-        "image": { "description": "Image from the base image catalog, or any image reference.", "type": "string", "minLength": 1 },
+        "image": { "description": "A recommended image, or any image reference.", "type": "string", "minLength": 1, "examples": ["base/node-24", "base/python-3.13", "base/go-1.25"] },
         "resources": {
           "type": "object",
           "additionalProperties": false,

@@ -17,7 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use fortling_api::{
-    NeedsApproval, Pending, PendingReason, Phase, SessionStatus, UpRequest, UpResponse, exec,
+    AgentCli, NeedsApproval, Pending, PendingReason, Phase, SessionStatus, UpRequest, UpResponse,
+    exec,
 };
 use fortling_driver::{
     ExecRequest, ExecSession, LABEL_SPEC_DIGEST, ProxySpec, Registry, SandboxDriver, SandboxInfo,
@@ -34,6 +35,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::activity;
+use crate::agent_cli;
 use crate::egress::{self, SessionFiles};
 use crate::images;
 use crate::preview;
@@ -102,6 +104,10 @@ struct Record {
     /// records written before M5.
     #[serde(default)]
     image: Option<images::Resolved>,
+    /// The agent CLI found in an image fortling did not build. Absent for other
+    /// images, and when it could not be checked.
+    #[serde(default)]
+    found_cli: Option<agent_cli::Found>,
     /// What the repo alone granted when last approved or applied (without the
     /// user's sign-in layer); approval compares against this. Absent in records
     /// written before M5.5, where `applied` is the same thing.
@@ -750,7 +756,7 @@ impl Daemon {
             self.egress.forget(&id).await;
         }
 
-        let record = Record {
+        let mut record = Record {
             id: id.clone(),
             spec_path: spec_path.clone(),
             profile: req.profile.clone(),
@@ -760,8 +766,25 @@ impl Daemon {
             expired: false,
             placeholders: prepared.map(|p| p.plan.placeholders).unwrap_or_default(),
             image: Some(image),
+            found_cli: None,
             approved: Some(repo_spec),
         };
+        let agent = &record.applied.agent;
+        // Catalog images are known to have it.
+        if !record.applied.runtime.image.starts_with("base/")
+            && let Some(a) = loaded.catalog.agent(&agent.name)
+        {
+            let launch = launch_of(&record);
+            record.found_cli = agent_cli::check(driver.as_ref(), &id, &launch, &a.bin).await;
+            if let Some(f) = &record.found_cli
+                && f.cli == AgentCli::Missing
+            {
+                image_warnings.push(agent_cli::missing_warning(
+                    &launch.command[0],
+                    &record.applied.runtime.image,
+                ));
+            }
+        }
         self.save(&record)?;
         self.watch_workspace(&record);
         let mut warnings = spec_warnings;
@@ -1389,6 +1412,12 @@ impl Daemon {
             Some(_) => Phase::Unknown,
         };
         let started_at = info.as_ref().and_then(|i| i.started_at).map(unix);
+        let installed = r.image.as_ref().and_then(|i| i.agent_version.clone());
+        let (agent_cli, agent_version) = match (installed, &r.found_cli) {
+            (Some(v), _) => (Some(AgentCli::Installed), Some(v)),
+            (None, Some(f)) => (Some(f.cli), f.version.clone()),
+            (None, None) => (None, None),
+        };
         SessionStatus {
             id: r.id.clone(),
             spec_path: r.spec_path.clone(),
@@ -1402,7 +1431,8 @@ impl Daemon {
                 .map(|i| i.image.clone())
                 .unwrap_or_else(|| r.applied.runtime.image.clone()),
             agent: r.applied.agent.name.clone(),
-            agent_version: r.image.as_ref().and_then(|i| i.agent_version.clone()),
+            agent_version,
+            agent_cli,
             agent_pinned: r.applied.agent.version.is_some(),
             isolation: info
                 .as_ref()

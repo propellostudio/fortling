@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::*;
 use fortling::daemon::{Config, Daemon, UpError};
-use fortling_api::{PendingReason, UpRequest, UpResponse};
+use fortling_api::{AgentCli, PendingReason, UpRequest, UpResponse};
 use fortling_driver::Registry;
 use fortling_driver_fake::{Call, FakeDriver};
 
@@ -183,7 +183,7 @@ async fn pinned_versions_and_other_bases() {
         req.dockerfile
     );
 
-    // Custom agents get the plain catalog image; non-catalog images get no CLI.
+    // Custom agents get the plain catalog image, and any other image as it is.
     let e = env(
         "version: 1\nagent: { name: custom, command: [bash] }\nruntime: { driver: fake, image: base/go-1.25 }\n",
     );
@@ -194,16 +194,90 @@ async fn pinned_versions_and_other_bases() {
         e.image()
     );
     assert_eq!(r.session.agent_version, None);
-    let e = env("version: 1\nruntime: { driver: fake, image: ghcr.io/me/dev:1 }\n");
-    let r = e.up().await;
+    let e = env(
+        "version: 1\nagent: { name: custom, command: [bash] }\nruntime: { driver: fake, image: ghcr.io/me/dev:1 }\n",
+    );
+    e.up().await;
     assert_eq!(e.image(), "ghcr.io/me/dev:1");
     assert!(!e.fake.sandbox_spec(&e.id()).unwrap().local_image);
+    assert!(e.builds().is_empty());
+}
+
+const OWN_IMAGE: &str = "version: 1\nagent: { name: claude-code }\nruntime: { driver: fake, image: 'ghcr.io/me/dev:1' }\n";
+
+#[tokio::test]
+async fn an_image_without_the_agent_cli_gets_it_added() {
+    let e = env(OWN_IMAGE);
+    let r = e.up().await;
+    assert_eq!(r.session.agent_cli, Some(AgentCli::Installed));
+    assert_eq!(r.session.agent_version.as_deref(), Some("1.0.0"));
+    assert!(e.image().starts_with("fortling-custom-claude-code:1.0.0-"));
+    assert!(e.fake.sandbox_spec(&e.id()).unwrap().local_image);
+    let added = "installed claude-code 1.0.0 on ghcr.io/me/dev:1";
+    assert!(r.actions.iter().any(|a| a == added), "{:?}", r.actions);
+
+    // A newer image under the same name is built on again.
+    let first = e.image();
+    e.fake.set_image_id("ghcr.io/me/dev:1", "sha256:newer");
+    e.up().await;
+    assert_ne!(e.image(), first);
+}
+
+#[tokio::test]
+async fn up_fails_if_the_cli_cannot_be_added() {
+    let e = env(OWN_IMAGE);
+    e.fake.fail_builds("fortling-custom-");
+    let err = e.up_with(None).await.unwrap_err();
+    assert!(err.contains("could not add claude-code"), "{err}");
+    assert!(err.contains("base/node-24"), "{err}");
+    assert!(e.fake.sandbox_spec(&e.id()).is_none());
+}
+
+#[tokio::test]
+async fn a_command_the_image_lacks_is_reported() {
+    let e = env(&OWN_IMAGE.replace("claude-code }", "claude-code, command: [./agent.sh] }"));
+    let r = e.up().await;
     assert!(
-        r.warnings.iter().any(|w| w.contains("does not install")),
+        r.warnings
+            .iter()
+            .any(|w| w.contains("'./agent.sh' was not found")),
         "{:?}",
         r.warnings
     );
-    assert!(e.builds().is_empty());
+}
+
+#[tokio::test]
+async fn an_image_with_its_own_agent_cli_shows_its_version() {
+    let e = env(OWN_IMAGE);
+    e.fake.set_cli("claude", "2.1.4 (Claude Code)\n");
+    e.up().await;
+    // Also after a daemon restart.
+    let s = daemon(&e.state, e.fake.clone())
+        .status(&e.id())
+        .await
+        .unwrap();
+    assert_eq!(s.agent_cli, Some(AgentCli::Image));
+    assert_eq!(s.agent_version.as_deref(), Some("2.1.4"));
+
+    // Another command's version is not the agent's.
+    let e = env(&OWN_IMAGE.replace("claude-code }", "claude-code, command: [./agent.sh] }"));
+    e.fake.set_cli("claude", "2.1.4 (Claude Code)\n");
+    e.fake.set_cli("./agent.sh", "9.9.9\n");
+    let r = e.up().await;
+    assert_eq!(r.session.agent_cli, Some(AgentCli::Image));
+    assert_eq!(r.session.agent_version, None);
+}
+
+#[tokio::test]
+async fn custom_agents_are_not_checked() {
+    let e = env(&OWN_IMAGE.replace("claude-code }", "custom, command: [bash] }"));
+    let r = e.up().await;
+    assert_eq!(r.session.agent_cli, None);
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("was not found")),
+        "{:?}",
+        r.warnings
+    );
 }
 
 #[tokio::test]

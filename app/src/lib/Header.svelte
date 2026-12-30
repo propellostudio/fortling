@@ -1,6 +1,7 @@
 <script lang="ts">
   // The window's top bar: the project, the profile, the agent with Start/Stop,
   // and the window's own buttons. Its menus are drawn over the panes.
+  import { agentLine } from "./agentLine";
   import type { AgentAuthStatus, GithubStatus, RecentProject, SessionStatus } from "./backend";
   import Icon from "./Icon.svelte";
   import { shortcutLabel } from "./layout";
@@ -83,6 +84,7 @@
   } = $props();
 
   let chosen = $derived(auth?.credentials.find((c) => c.id === auth!.selected) ?? null);
+  let missing = $derived(session?.agent_cli === "missing");
   let others = $derived(recent.filter((r) => r.repo !== dir));
 
   const nameOf = (path: string) => path.split("/").filter(Boolean).pop() ?? path;
@@ -138,18 +140,20 @@
     {#if running && session}
       <div class="anchor">
         <button class="chip" aria-haspopup="menu" aria-expanded={menu === "agent"} onclick={() => (menu = menu === "agent" ? null : "agent")}>
-          <span class="dot running"></span>
-          <span>{agentLabel}<span class="visually-hidden"> is running</span></span>
+          {#if missing}
+            <span class="dot busy"></span>
+            <span class="missing">{agentLine(agentLabel, session, null)}</span>
+          {:else}
+            <span class="dot running"></span>
+            <span>{agentLabel}<span class="visually-hidden"> is running</span></span>
+          {/if}
           {#if update}<span class="badge">Update</span>{/if}
           <Icon name="chevron" size={13} />
         </button>
         {#if menu === "agent"}
           <button class="backdrop" aria-label="Close menu" onclick={() => (menu = null)}></button>
           <div class="menu right" role="menu">
-            <p>
-              Running{session.agent_version ? ` ${session.agent_version}` : ""}{session.agent_pinned ? " (pinned)" : ""}
-              {#if chosen?.stored}<br />Sign-in: {chosen.label}{/if}
-            </p>
+            <p>{agentLine(agentLabel, session, chosen?.stored ? chosen.label : null)}</p>
             {#if update?.ready}
               <button role="menuitem" disabled={loading} onclick={() => choose(onStart)}>Restart to use {update.version}</button>
             {:else if update}
@@ -235,6 +239,11 @@
   .chip:hover,
   .chip[aria-expanded="true"] {
     background: var(--hover);
+  }
+  .missing {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--warn);
   }
   .pname {
     overflow: hidden;

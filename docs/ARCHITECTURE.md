@@ -176,6 +176,12 @@ layer for the bases in use and records the version as the default. Sessions
 switch at their next `up`. The session status carries `agent_version`, so the
 app can offer "Update to X" and "Restart agent to use X" (D46–D48).
 
+On an image outside the catalog, `up` probes it and, if the agent CLI is absent,
+builds `fortling-custom-<agent>:<ver>-<hash>` on it, with the CLI and its own
+Node under `/opt/fortling`. It then looks for `agent.command` in the running
+sandbox (`agent_cli.rs`), and `agent_cli` in the session status says whether it
+is `installed` by fortling, from the `image`, or `missing` (D78).
+
 ## Agent sign-in
 
 ```

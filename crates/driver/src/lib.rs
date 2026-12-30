@@ -104,9 +104,9 @@ pub struct VolumeMount {
     pub target: String,
 }
 
-/// An image to build on this machine from a Dockerfile and the files listed
-/// (fortling's own, never the sandbox's or the user's). The build itself has
-/// network access (package installs).
+/// An image to build on this machine from a Dockerfile and the files listed.
+/// The Dockerfile and files are fortling's own, but it may build on an image
+/// agent.yaml names. The build has network access (package installs).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildRequest {
     pub tag: String,
@@ -390,6 +390,11 @@ pub trait SandboxDriver: Send + Sync {
     /// Whether an image with this tag exists locally (never pulls).
     async fn has_image(&self, _tag: &str) -> Result<bool> {
         Err(self.unsupported("has_image"))
+    }
+
+    /// The ID of `image`, pulling it first if the engine doesn't have it.
+    async fn image_id(&self, _image: &str) -> Result<String> {
+        Err(self.unsupported("image_id"))
     }
 
     /// Build `req` unless an image with its tag already exists. Returns whether

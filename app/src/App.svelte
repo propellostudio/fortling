@@ -30,6 +30,7 @@
   import Palette, { type Command } from "./lib/Palette.svelte";
   import { pendingNotice } from "./lib/pending";
   import Preview from "./lib/Preview.svelte";
+  import { updatable } from "./lib/agentLine";
   import { duration } from "./lib/phase";
   import Settings from "./lib/Settings.svelte";
   import StatusBar from "./lib/StatusBar.svelte";
@@ -512,7 +513,7 @@
   async function checkUpdates(s: SessionStatus) {
     latest = null;
     installed = null;
-    if (!s.agent_version || s.agent_pinned) return;
+    if (!updatable(s)) return;
     try {
       const agents = await backend.agentsList(true);
       const a = agents.find((x) => x.name === s.agent);

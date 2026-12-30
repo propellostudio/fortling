@@ -113,9 +113,11 @@
             onchange={(e) => pickImage(e.currentTarget.value)}
             disabled={busy}
           >
-            {#each init.images as i}
-              <option value={i.image}>{i.label} ({i.image}){i.marker ? `, from ${i.marker}` : ""}</option>
-            {/each}
+            <optgroup label="Recommended">
+              {#each init.images as i}
+                <option value={i.image}>{i.label} ({i.image}){i.marker ? `, from ${i.marker}` : ""}</option>
+              {/each}
+            </optgroup>
             {#if !init.images.some((i) => i.image === init.image)}<option value={init.image}>{init.image}</option>{/if}
             <option value={OTHER}>Other image…</option>
           </select>
@@ -125,7 +127,7 @@
               <input id="init-other-image" class="mono" placeholder="e.g. ghcr.io/me/dev:1" bind:value={imageText} />
               <button class="btn" type="submit" disabled={busy || !imageText.trim()}>Use</button>
             </form>
-            <span class="hint">It must already contain the agent's CLI: fortling installs it only in its own images.</span>
+            <span class="hint">fortling adds the agent's CLI to it.</span>
           {:else if found.length > 1}
             <span class="hint">
               Found {found.map((i) => i.label).join(" and ")}. An image covers one of them; pick the one the agent works on.
