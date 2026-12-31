@@ -8,14 +8,14 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-fortling-api = { version = "0.2.0", path = "../api" }
-fortling-client = { version = "0.2.0", path = "../client" }
-fortling-driver = { version = "0.2.0", path = "../driver" }
-fortling-driver-docker = { version = "0.2.0", path = "../driver-docker" }
-fortling-driver-fake = { version = "0.2.0", path = "../driver-fake" }
-fortling-policy = { version = "0.2.0", path = "../policy" }
-fortling-proxy = { version = "0.2.0", path = "../proxy" }
-fortling-secrets = { version = "0.2.0", path = "../secrets" }
+fortling-api = { version = "0.3.0", path = "../api" }
+fortling-client = { version = "0.3.0", path = "../client" }
+fortling-driver = { version = "0.3.0", path = "../driver" }
+fortling-driver-docker = { version = "0.3.0", path = "../driver-docker" }
+fortling-driver-fake = { version = "0.3.0", path = "../driver-fake" }
+fortling-policy = { version = "0.3.0", path = "../policy" }
+fortling-proxy = { version = "0.3.0", path = "../proxy" }
+fortling-secrets = { version = "0.3.0", path = "../secrets" }
 fortling-spec.workspace = true
 fortling-catalog.workspace = true
 anyhow = "1.0.105"
