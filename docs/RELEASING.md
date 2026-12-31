@@ -10,6 +10,8 @@ pushing a version tag. Pushing to `main` never releases anything.
 |---|---|
 | `fortling-linux-<arch>.deb`, `.rpm` | The desktop app, the CLI and the daemon |
 | `fortling-linux-<arch>.tar.gz` | The CLI and the daemon, for machines without a desktop |
+| `fortling-macos-<arch>.dmg` | The desktop app, the CLI and the daemon, signed and notarized |
+| `fortling-macos-<arch>.tar.gz` | The CLI and the daemon, signed and notarized |
 | `SHA256SUMS` | Checksums |
 
 `<arch>` is `x86_64` or `arm64`. File names carry no version, so
@@ -42,6 +44,23 @@ Never move a tag whose release has been published: release a new version.
 
 To patch an old version after `main` has moved on, branch from its tag
 (`git switch -c release/0.1 v0.1.0`), push the fix there, and tag that.
+
+## macOS signing
+
+The macOS job reads these secrets from the GitHub environment `release`, which
+should allow only `v*` tags:
+
+| Secret | Value |
+|---|---|
+| `APPLE_CERTIFICATE` | The Developer ID Application certificate and key (`.p12`), base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | The `.p12` export password |
+| `APPLE_API_KEY_P8` | The contents of the App Store Connect team key (`.p8`) |
+| `APPLE_API_KEY` | Its key ID |
+| `APPLE_API_ISSUER` | The issuer ID |
+
+Keep the signing team and identifiers the same across releases, or the keychain
+asks users for access again. In a fork without these secrets the macOS job fails,
+and no draft release is created.
 
 ## Changing the packaging
 
