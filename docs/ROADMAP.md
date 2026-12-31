@@ -62,6 +62,16 @@ Contributions to any of these are welcome; please open an issue first.
       file's layout (unusual YAML), and asks for a hand edit; widen what it
       handles if people hit that often.
 
+- [ ] **Apple toolchain through the host (unsafe, opt-in).** Sandboxes are
+      Linux, so Xcode can't run in them. Let a sandbox ask the host to build and
+      test with its Xcode, with a warning that says when it is used: build
+      scripts and plugins run on the host, outside the sandbox and its egress
+      rules.
+- [ ] **Apple toolchain in a macOS VM.** The same, with Xcode in a disposable
+      VM on a Mac host, so build code stays off the host. To evaluate: how to
+      copy the project in and results out, run commands, and apply egress rules,
+      using Virtualization.framework directly or a tool such as Tart or Lume.
+
 ## Later (out of the MVP's scope)
 
 Cloud sandboxes, a team web console, SSO, microVM isolation, Mac and GPU
