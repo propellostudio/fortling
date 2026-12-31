@@ -39,6 +39,9 @@ Contributions to any of these are welcome; please open an issue first.
 
 ## Product
 
+- [ ] **Your own files in the sandbox, and a note about fortling.** Choose files
+      and folders in Settings to share read-only with the agent, and tell the
+      agent how fortling works (D80).
 - [ ] **Copying files and images out of the sandbox** (the reverse of D74); their
       content is untrusted.
 - [ ] **Other agents end to end:** test Codex, Gemini CLI and opencode the way
