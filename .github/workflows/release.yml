@@ -161,16 +161,160 @@ jobs:
           tar -xzf "dist/$FILE"
           PATH="$PWD/fortling-linux-${{ matrix.arch }}:$PATH" scripts/check-package.sh "$VERSION"
 
+  macos:
+    name: macOS (${{ matrix.arch }})
+    needs: [check, helpers]
+    # Holds the signing secrets; limited to v* tags.
+    environment: release
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-15 }
+          - { arch: x86_64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: helpers-*
+          merge-multiple: true
+      - name: Build the CLI and daemon
+        run: |
+          set -euo pipefail
+          mkdir helpers
+          for t in helpers-*.tar; do tar -C helpers -xf "$t"; done
+          FORTLING_HELPER_BINARIES="$PWD/helpers" cargo build --release --locked -p fortling
+          mkdir -p app/src-tauri/binaries
+          cp target/release/fortling "app/src-tauri/binaries/fortling-$(rustc -vV | sed -n 's/^host: //p')"
+      - name: Install the app's dependencies
+        working-directory: app
+        run: npm ci
+      - name: Import the signing certificate
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" |
+            sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -n 1)
+          if [[ -z "$identity" ]]; then
+            echo "::error::no valid Developer ID Application identity in APPLE_CERTIFICATE"
+            exit 1
+          fi
+          (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/notary.p8")
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+      # Tauri signs the app and the fortling inside it, then notarizes the app.
+      - name: Build and sign the app
+        working-directory: app
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: npm run tauri build -- --config src-tauri/tauri.release.conf.json --bundles app,dmg -- --locked
+      - name: Sign the CLI, notarize, collect
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          notarize() {
+            result=$(xcrun notarytool submit "$1" --key "$APPLE_API_KEY_PATH" \
+              --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait --output-format json)
+            echo "$result"
+            if [[ "$(jq -r .status <<< "$result")" != Accepted ]]; then
+              xcrun notarytool log "$(jq -r .id <<< "$result")" --key "$APPLE_API_KEY_PATH" \
+                --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
+              echo "::error::Apple did not accept $1"
+              exit 1
+            fi
+          }
+          name=fortling-macos-${{ matrix.arch }}
+          mkdir dist "$name"
+          cp target/release/fortling LICENSE README.md "$name/"
+          # The identifier matches the copy in the app, so one keychain approval covers both.
+          codesign --force --options runtime --timestamp --identifier fortling \
+            --sign "$APPLE_SIGNING_IDENTITY" "$name/fortling"
+          # A bare binary can be notarized but not stapled.
+          ditto -c -k "$name/fortling" cli.zip
+          notarize cli.zip
+          tar -czf "dist/$name.tar.gz" "$name"
+          cp target/release/bundle/dmg/*.dmg "dist/$name.dmg"
+          notarize "dist/$name.dmg"
+          xcrun stapler staple "dist/$name.dmg"
+      - name: Remove the signing material
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/certificate.p12"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/
+          retention-days: 1 # only passed between jobs; the release has its own copies
+          if-no-files-found: error
+
+  verify-macos:
+    name: Check macOS (${{ matrix.arch }})
+    needs: [check, macos]
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-15 }
+          - { arch: x86_64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      NAME: fortling-macos-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist
+      - name: CLI
+        run: |
+          set -euo pipefail
+          tar -xzf "dist/$NAME.tar.gz"
+          codesign --verify --strict --check-notarization -R=notarized "$NAME/fortling"
+          PATH="$PWD/$NAME:$PATH" scripts/check-package.sh "$VERSION"
+      - name: App
+        run: |
+          set -euo pipefail
+          xcrun stapler validate "dist/$NAME.dmg"
+          spctl -a -vv -t open --context context:primary-signature "dist/$NAME.dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "dist/$NAME.dmg"
+          cp -R "$RUNNER_TEMP/dmg/fortling.app" .
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          codesign --verify --deep --strict fortling.app
+          spctl -a -vv -t exec fortling.app
+          test -x fortling.app/Contents/MacOS/fortling-app
+          PATH="$PWD/fortling.app/Contents/MacOS:$PATH" scripts/check-package.sh "$VERSION"
+
   draft:
     name: Draft release
-    needs: [check, verify]
+    needs: [check, verify, verify-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: linux-*
+          pattern: "{linux,macos}-*"
           merge-multiple: true
           path: dist
       - env:

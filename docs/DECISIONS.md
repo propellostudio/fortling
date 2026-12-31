@@ -1344,3 +1344,16 @@ command is a warning: the sandbox itself works, and `fortling exec` can be used
 to look into it. No answer within 10 seconds counts as not known. The output
 comes from the image, so only an exact version is taken from it. Updates are not
 offered for a CLI the image brings, since fortling cannot replace it there.
+
+## D79. macOS releases are signed with a Developer ID and notarized
+
+The release workflow builds macOS packages for arm64 and x86_64, signs them with
+a Developer ID Application certificate and has Apple notarize them. Gatekeeper
+blocks unsigned downloads, Homebrew casks included, and the keychain keeps its
+"Always Allow" approval across updates only with a stable signature. The signing
+secrets are in the GitHub environment `release` ([RELEASING.md](RELEASING.md)).
+
+Rejected: the Mac App Store, since its sandbox does not suit a tool that runs a
+daemon and drives Docker; stripping the quarantine attribute in a Homebrew tap,
+which skips Gatekeeper for every user and leaves the keychain prompts; and
+ad-hoc signing, which Gatekeeper does not accept.
