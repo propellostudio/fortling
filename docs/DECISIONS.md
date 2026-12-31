@@ -1357,3 +1357,83 @@ Rejected: the Mac App Store, since its sandbox does not suit a tool that runs a
 daemon and drives Docker; stripping the quarantine attribute in a Homebrew tap,
 which skips Gatekeeper for every user and leaves the keychain prompts; and
 ad-hoc signing, which Gatekeeper does not accept.
+
+## D80. A user's own files, and a note about fortling, reach the agent (planned)
+
+Not built yet. Personal instructions and reference files live outside the repo,
+and the agent has no way to learn how fortling works.
+
+**Choosing files.** Settings take a list of any number of files and folders.
+Each entry is either *instructions* or *reference files*. The list is kept in
+`<state>/settings.json`, as the sign-in choice is (D49), and `agent.yaml` cannot
+add to it, so a repo cannot ask for a user's files. Changing the list needs no
+approval.
+
+**Copies, not live mounts.** At each `up`, fortling copies the entries into its
+state directory, readable only by the user, and mounts the copies read-only.
+The agent sees only what was checked. A live mount would show a sensitive file
+as soon as it was added to a shared folder, a single-file mount can go stale
+when an editor saves by renaming, and a symlink leading outside a mounted folder
+dangles. The cost is that edits apply at the next `up`.
+
+**What can be shared.**
+
+- The credential locations of D22, and folders containing them, are refused.
+  The exception is a fixed list of instruction files inside agent folders, such
+  as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`.
+- Each symlink is followed only if its target passes the same checks.
+- Files that look secret by name (`.env`, `*.pem`, `id_rsa`) or contain
+  recognizable tokens are left out unless the user includes them.
+- Before saving, Settings lists the files to be shared and marks the flagged
+  ones. The check runs again at each `up`; a newly flagged file is left out,
+  with a warning.
+
+The check cannot recognize every secret, such as a password written in notes.
+
+**The warning in Settings.** It is shown up front, where entries are added, not
+only when saving:
+
+> The agent can read everything in the files and folders you add, including files
+> you add to them later, and can send it to its model provider or any allowed
+> host. Secret detection will miss some things.
+
+Files added to a shared folder later are shared at the next `up` without a
+further prompt, if they pass the checks. Holding them until the user accepts
+them was rejected in favor of this warning.
+
+**The fortling note.** fortling writes it for each session, with or without user
+files. It explains how to work with fortling, not only that the agent is in a
+sandbox:
+
+- what fortling is, and the session's preset, allowed hosts and mounts;
+- that secrets are placeholders, and what persists across restarts;
+- how approvals work, and that the agent cannot edit `agent.yaml`, so it should
+  give the user the exact lines to add;
+- where to find the schema and docs, shipped read-only in the sandbox so that
+  they match the installed version;
+- which reference files are shared, and where.
+
+The note guides the agent. The proxy and the mounts do the enforcing.
+
+**Delivery.** The note and the instruction entries, in the listed order, make
+one file, mounted where the agent reads instructions, so it also applies to an
+agent started by hand. Reference files appear under `/mnt/ro/user/<name>`, with
+the suffixes of D22 on name clashes. The intended targets, to be confirmed
+against each agent's documentation:
+
+| Agent | Target in the sandbox |
+|---|---|
+| Claude Code | `/etc/claude-code/CLAUDE.md` |
+| Codex | `~/.codex/AGENTS.md` |
+| Gemini CLI | `~/.gemini/GEMINI.md` |
+| opencode | `~/.config/opencode/AGENTS.md` |
+
+A mount over a file in the agent's home hides the one in the home volume (D47)
+while the sandbox runs. If the agent catalog (D51) names the targets, fortling
+must restrict them to known locations, so that a catalog update cannot place a
+user's files elsewhere. A `custom` agent has no target: it gets the reference
+files only.
+
+**First version.** Instruction and reference files. Skills and commands can
+follow. Agent settings, hooks and MCP configuration are left out: they often
+hold tokens, and real secrets do not enter the sandbox.
