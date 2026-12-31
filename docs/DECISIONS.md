@@ -1384,12 +1384,22 @@ dangles. The cost is that edits apply at the next `up`.
 - Each symlink is followed only if its target passes the same checks.
 - Files that look secret by name (`.env`, `*.pem`, `id_rsa`) or contain
   recognizable tokens are left out unless the user includes them.
-- Before saving, Settings lists the files to be shared, marks the flagged ones,
-  and says that the agent can read every listed file and send it to its model
-  provider or any allowed host. The check runs again at each `up`; a newly
-  flagged file is left out, with a warning.
+- Before saving, Settings lists the files to be shared and marks the flagged
+  ones. The check runs again at each `up`; a newly flagged file is left out,
+  with a warning.
 
 The check cannot recognize every secret, such as a password written in notes.
+
+**The warning in Settings.** It is shown up front, where entries are added, not
+only when saving:
+
+> The agent can read everything in the files and folders you add, including files
+> you add to them later, and can send it to its model provider or any allowed
+> host. Secret detection will miss some things.
+
+Files added to a shared folder later are shared at the next `up` without a
+further prompt, if they pass the checks. Holding them until the user accepts
+them was rejected in favor of this warning.
 
 **The fortling note.** fortling writes it for each session, with or without user
 files. It explains how to work with fortling, not only that the agent is in a
