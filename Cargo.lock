@@ -1565,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "fortling"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1608,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "fortling-api"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fortling-driver",
  "fortling-policy",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "fortling-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -1640,7 +1640,7 @@ dependencies = [
 
 [[package]]
 name = "fortling-catalog"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "ring",
@@ -1652,7 +1652,7 @@ dependencies = [
 
 [[package]]
 name = "fortling-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "fortling-driver"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1684,7 +1684,7 @@ dependencies = [
 
 [[package]]
 name = "fortling-driver-docker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "bollard",
@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "fortling-driver-fake"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1710,11 +1710,11 @@ dependencies = [
 
 [[package]]
 name = "fortling-hostmatch"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "fortling-policy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fortling-spec",
  "serde",
@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "fortling-proxy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1744,11 +1744,11 @@ dependencies = [
 
 [[package]]
 name = "fortling-relay"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "fortling-secrets"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.4.4",
  "keyring",
@@ -1758,7 +1758,7 @@ dependencies = [
 
 [[package]]
 name = "fortling-spec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fortling-catalog",
  "fortling-hostmatch",
