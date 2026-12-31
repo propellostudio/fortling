@@ -174,6 +174,16 @@ fn is_not_found(e: &bollard::errors::Error) -> bool {
     )
 }
 
+/// Targets of binds inside volume `v`. These binds are all single files.
+fn volume_mountpoints(spec: &SandboxSpec, v: &VolumeMount) -> Vec<String> {
+    let inside = format!("{}/", v.target);
+    spec.mounts
+        .iter()
+        .filter(|m| m.target.starts_with(&inside))
+        .map(|m| m.target.clone())
+        .collect()
+}
+
 /// Build the container definition. Pure, so the hardening is unit-testable
 /// without an engine.
 pub fn container_body(spec: &SandboxSpec, proxy_ip: Option<IpAddr>) -> Result<ContainerCreateBody> {
@@ -673,6 +683,54 @@ impl DockerDriver {
         }
     }
 
+    /// Make the files that binds inside volume `v` are mounted over, and their
+    /// folders, as `user`. The runtime would create them as root, leaving the
+    /// agent unable to write in, say, its own `~/.codex`. The volume is mounted
+    /// at its real target, so that a new one is first filled from the image as
+    /// it would be in the sandbox.
+    async fn ensure_mountpoints(
+        &self,
+        v: &VolumeMount,
+        image: &str,
+        user: &str,
+        files: Vec<String>,
+    ) -> Result<()> {
+        const SCRIPT: &str =
+            r#"for f do mkdir -p "${f%/*}" && { [ -e "$f" ] || : > "$f"; } || exit 1; done"#;
+        let body = ContainerCreateBody {
+            image: Some(image.to_string()),
+            user: Some(user.to_string()),
+            entrypoint: Some(vec!["sh".into(), "-c".into(), SCRIPT.into(), "sh".into()]),
+            cmd: Some(files),
+            network_disabled: Some(true),
+            labels: Some(HashMap::from([(
+                LABEL_ROLE.to_string(),
+                "volume-init".to_string(),
+            )])),
+            host_config: Some(HostConfig {
+                mounts: Some(vec![DMount {
+                    target: Some(v.target.clone()),
+                    source: Some(v.name.clone()),
+                    typ: Some(MountType::VOLUME),
+                    ..Default::default()
+                }]),
+                network_mode: Some("none".into()),
+                cap_drop: Some(vec!["ALL".into()]),
+                security_opt: Some(vec!["no-new-privileges:true".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        match self.run_once("fortling-mountpoints", body).await? {
+            (0, _, _) => Ok(()),
+            (code, _, err) => Err(DriverError::Runtime(format!(
+                "preparing {} for mounting: exit {code}: {} (`fortling down --purge` resets it)",
+                v.target,
+                err.trim()
+            ))),
+        }
+    }
+
     /// The relay from the helper image, as a tarball that puts it at
     /// [`RELAY_PATH`] (root-owned, 0755). Cached per image.
     async fn relay_tar(&self, image: &str) -> Result<bytes::Bytes> {
@@ -845,6 +903,17 @@ impl SandboxDriver for DockerDriver {
             if let Err(e) = self
                 .ensure_volume(&spec.name, &v.name, &spec.image, &spec.user)
                 .await
+            {
+                let _ = self.destroy(&spec.name).await;
+                return Err(e);
+            }
+        }
+        for v in &spec.volumes {
+            let files = volume_mountpoints(spec, v);
+            if !files.is_empty()
+                && let Err(e) = self
+                    .ensure_mountpoints(v, &spec.image, &spec.user, files)
+                    .await
             {
                 let _ = self.destroy(&spec.name).await;
                 return Err(e);
@@ -1508,6 +1577,23 @@ mod tests {
         assert!(relay_from_archive(&relay_tarball(b"x").unwrap()[..0]).is_err());
     }
     use std::collections::BTreeMap;
+
+    #[test]
+    fn mountpoints_inside_volumes_are_found() {
+        let mut s = spec();
+        for target in ["/home/agent/.codex/AGENTS.md", "/home/agentx/a"] {
+            s.mounts.push(Mount {
+                host: "/state/note".into(),
+                target: target.into(),
+                readonly: true,
+            });
+        }
+        let v = VolumeMount {
+            name: "fortling-x-home".into(),
+            target: "/home/agent".into(),
+        };
+        assert_eq!(volume_mountpoints(&s, &v), ["/home/agent/.codex/AGENTS.md"]);
+    }
 
     fn spec() -> SandboxSpec {
         SandboxSpec {

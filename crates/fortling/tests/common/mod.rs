@@ -35,12 +35,16 @@ const PSEUDO_FS: &[&str] = &[
 const RUNTIME_FILES: &[&str] = &["/etc/hosts", "/etc/hostname", "/etc/resolv.conf"];
 
 /// Host files allowed only read-only: the engine's `docker-init` (tini, from
-/// `init: true`, reaps orphaned processes), and the trust files fortling writes for
-/// sandboxes with secrets (public roots + the sandbox CA certificate; never a key).
+/// `init: true`, reaps orphaned processes), the trust files fortling writes for
+/// sandboxes with secrets (public roots + the sandbox CA certificate; never a key),
+/// and the session's own copies of its docs, note and the user's shared files.
 const RUNTIME_BINARIES_RO: &[&str] = &[
     "/usr/sbin/docker-init",
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/fortling/ca.pem",
+    "/usr/share/fortling",
+    "/mnt/ro/user",
+    "/etc/claude-code/CLAUDE.md",
 ];
 
 /// From `/proc/self/mountinfo`, every mount that could expose a host path

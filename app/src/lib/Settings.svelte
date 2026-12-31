@@ -19,6 +19,7 @@
     type Json,
   } from "./settingsForm";
   import GitHubSettings from "./GitHubSettings.svelte";
+  import SharedFiles from "./SharedFiles.svelte";
   import { githubView } from "./githubState";
 
   let {
@@ -69,7 +70,7 @@
   let newItems = $state<Record<string, string>>({});
   let review = $state<{ changes: FieldChange[]; diff: DiffLine[] } | null>(null);
   let saving = $state(false);
-  /** The section shown: a top-level field's key, "general" or "resolved". */
+  /** The section shown: a top-level field's key, "general", "yours" or "resolved". */
   let section = $state("network");
   $effect(() => {
     if (open) section = open.section;
@@ -527,12 +528,18 @@
         <button class:on={section === topKey(f)} aria-current={section === topKey(f) ? "page" : undefined} onclick={() => (section = topKey(f))}>{title(topKey(f))}</button>
       {/each}
       <span class="spacer"></span>
+      {#if !newFile}
+        <button class:on={section === "yours"} aria-current={section === "yours" ? "page" : undefined} onclick={() => (section = "yours")}>Your files</button>
+      {/if}
       <button class:on={section === "resolved"} onclick={() => (section = "resolved")}>Resolved spec</button>
     </nav>
 
     <main>
       {#if error}<p class="error">{error}</p>{/if}
-      {#if scopeRemoved}
+      {#if section === "yours" && !newFile}
+        <h2>Your files</h2>
+        <SharedFiles />
+      {:else if scopeRemoved}
         <p class="muted">Profile {scope} will be removed from agent.yaml.</p>
       {:else if section === "resolved"}
         <h2>Resolved spec</h2>
@@ -569,7 +576,8 @@
     </main>
   </div>
 
-  <div class="savebar">
+  <!-- Your files are saved on their own; agent.yaml's bar shows only with edits to save. -->
+  <div class="savebar" hidden={section === "yours" && !newFile && count === 0}>
     <span class="muted">
       {count
         ? `${count} unsaved change${count === 1 ? "" : "s"}. ${newFile ? "Nothing is written until you create the file." : "Saving applies to a running agent, else at the next Start; more access asks for your approval first."}`
@@ -835,6 +843,9 @@
     padding: 0 12px;
     border-top: 1px solid var(--border);
     background: var(--surface);
+  }
+  .savebar[hidden] {
+    display: none;
   }
   .savebar .muted {
     flex: 1;

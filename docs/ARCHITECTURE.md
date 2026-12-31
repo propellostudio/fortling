@@ -56,6 +56,8 @@ crates/
                              FORTLING_HELPER_BINARIES (scripts/build-helpers.sh)
     src/attach.rs            attachments: checks a client's archive, unpacks it in the
                              sandbox (D74)
+    src/user_files.rs        the user's shared files and the note about fortling:
+                             checks, copies, what is mounted where (D80)
     src/activity.rs          the session log: append/tail/categories, workspace
                              watchers, the in-sandbox command hook and collector
 app/                         Tauri 2 + Svelte 5 desktop app
@@ -70,6 +72,7 @@ app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/Activity.svelte    activity tab: blocked hosts ("Allow"), the session log, filters, search
   src/lib/activity.ts        the log's wording and grouping
   src/lib/Settings.svelte    settings view: agent.yaml form per scope (base / profile), diff, save
+  src/lib/SharedFiles.svelte Settings → Your files; its list edits are in sharedFiles.ts
   src/lib/settingsForm.ts    the form's model: fields from the JSON Schema, text ⇄ values, changes
   tests/settingsForm.test.ts its tests (`npm test`, node --test)
   src-tauri/                 Tauri backend: a daemon client over the Unix socket;
@@ -198,6 +201,21 @@ is `installed` by fortling, from the `image`, or `missing` (D78).
 
 The proxy swaps the placeholder for the real value only on requests to
 `api.anthropic.com`, as for any secret (D49, D50).
+
+## The user's files and the fortling note
+
+```
+ <state>/settings.json  { "files": [{ "path": "/home/me/notes", "kind": "reference" }] }
+        │ at each `up`: checked, copied
+        ▼
+ <state>/sessions/<id>/user/          mounted read-only at
+   files/                             /mnt/ro/user
+   instructions.md (note + own)       where the agent reads instructions
+   docs/ (schema, README, this file)  /usr/share/fortling
+```
+
+`GET`/`PUT /v1/files` and `POST /v1/files/check` report what each entry would
+share (D80).
 
 ## Agent catalog
 
@@ -337,6 +355,9 @@ tick (10s): timeout → stop (expired); missing/stopped while desired → apply
   gVisor: a real PTY that follows resizes, agent writes in /workspace appear on
   the host as the user, detach/reattach, exit/restart, and Claude Code starting
   from base/node-24.
+- `crates/fortling/tests/user_files.rs`: shared files against the fake driver:
+  copied at `up` only, the sandbox kept. The Docker check that the agent's home
+  stays writable around the mounted note is in `agent.rs`.
 - `crates/fortling/tests/preview.rs`: previews against the fake driver with a real
   HTTP/WebSocket server (rewrite on/off, redirects, keep-alive reuse, WebSockets,
   unknown hosts and ports, explicit port lists, stopped sandboxes).

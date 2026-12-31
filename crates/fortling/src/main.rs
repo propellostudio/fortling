@@ -116,6 +116,14 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Your own files and folders, shared read-only with agents in every repo
+    /// (not written to agent.yaml).
+    Files {
+        #[command(subcommand)]
+        command: Option<FilesCommand>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Agent CLIs: installed versions, and installing new ones.
     Agents {
         #[command(subcommand)]
@@ -227,6 +235,30 @@ enum AuthCommand {
     Use { agent: String, credential: String },
     /// Stop adding a credential for this agent (the keychain item stays).
     Disconnect { agent: String },
+}
+
+#[derive(Subcommand)]
+enum FilesCommand {
+    /// Share files or folders (shows what would be shared first).
+    Add {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Add the files to the agent's instructions, instead of offering them
+        /// to read.
+        #[arg(long)]
+        instructions: bool,
+        /// Share a file even though it looks secret. Repeatable.
+        #[arg(long)]
+        include: Vec<PathBuf>,
+        /// Save without asking.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Stop sharing files or folders.
+    Remove {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -360,6 +392,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 Some(AuthCommand::Disconnect { agent }) => {
                     rt.block_on(lifecycle::auth_disconnect(&agent))
+                }
+            }
+            .map(|_| ExitCode::SUCCESS)
+        }
+        Command::Files { command, json } => {
+            let rt = rt()?;
+            match command {
+                None => rt.block_on(lifecycle::files_list(json)),
+                Some(FilesCommand::Add {
+                    paths,
+                    instructions,
+                    include,
+                    yes,
+                }) => rt.block_on(lifecycle::files_add(&paths, instructions, &include, yes)),
+                Some(FilesCommand::Remove { paths }) => {
+                    rt.block_on(lifecycle::files_remove(&paths))
                 }
             }
             .map(|_| ExitCode::SUCCESS)

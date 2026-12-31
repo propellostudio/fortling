@@ -15,6 +15,7 @@ use fortling_spec::ResolvedSpec;
 use fortling_spec::model::Isolation as SpecIsolation;
 
 use crate::egress::{BUNDLE_TARGET, CA_TARGET};
+use crate::user_files;
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
@@ -79,6 +80,8 @@ pub struct HostContext {
     pub extra_denied: Vec<PathBuf>,
     /// fortling's local helper image (port relay), for sandboxes with previews.
     pub helper_image: String,
+    /// The session's folder written by [`user_files`], if it has one.
+    pub user_files: Option<PathBuf>,
 }
 
 /// Whether the spec asks for previews at all.
@@ -130,7 +133,8 @@ pub fn build(
             workspace.display()
         );
     }
-    check_allowed(&workspace, host).context("workspace.mount")?;
+    check_allowed(&workspace, host.home.as_deref(), &host.extra_denied)
+        .context("workspace.mount")?;
     let mut mounts = vec![Mount {
         host: workspace.clone(),
         target: WORKSPACE.into(),
@@ -158,11 +162,16 @@ pub fn build(
 
     // Extra read-only host paths.
     let mut used = std::collections::BTreeSet::new();
+    if host.user_files.is_some() {
+        // Taken by the user's reference files.
+        used.insert("user".to_string());
+    }
     for p in &spec.workspace.readonly {
         let host_path = expand(p, spec_dir, host.home.as_deref())
             .canonicalize()
             .with_context(|| format!("workspace.readonly '{p}'"))?;
-        check_allowed(&host_path, host).with_context(|| format!("workspace.readonly '{p}'"))?;
+        check_allowed(&host_path, host.home.as_deref(), &host.extra_denied)
+            .with_context(|| format!("workspace.readonly '{p}'"))?;
         let base = host_path
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -178,6 +187,23 @@ pub fn build(
             target: format!("{READONLY_ROOT}/{name}"),
             readonly: true,
         });
+    }
+
+    // fortling's docs and the user's own files (D80). The reference folder is
+    // mounted even when empty, so adding a file does not recreate the sandbox.
+    if let Some(dir) = &host.user_files {
+        let mut add = |from: &str, target: &str| {
+            mounts.push(Mount {
+                host: dir.join(from),
+                target: target.into(),
+                readonly: true,
+            });
+        };
+        add(user_files::DOCS_DIR, user_files::DOCS);
+        add(user_files::FILES_DIR, user_files::REFERENCE);
+        if let Some(target) = user_files::target(&spec.agent.name) {
+            add(user_files::NOTE, target);
+        }
     }
 
     // Isolation, degrading only where gVisor cannot exist (macOS hosts).
@@ -394,12 +420,34 @@ fn protected_mount(workspace: &Path, rel: &str) -> Result<Option<Mount>> {
     }))
 }
 
+/// Places under the home directory that hold credentials.
+pub(crate) const SENSITIVE: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".config/gcloud",
+    ".config/gh",
+    ".azure",
+    "Library/Keychains",
+    ".local/share/keyrings",
+    ".password-store",
+    ".claude",
+    ".codex",
+    ".gemini",
+];
+
 /// Refuse host paths that would expose credentials or the whole machine.
-fn check_allowed(path: &Path, host: &HostContext) -> Result<()> {
+pub(crate) fn check_allowed(path: &Path, home: Option<&Path>, denied: &[PathBuf]) -> Result<()> {
     if path == Path::new("/") {
         bail!("refusing to mount the host root");
     }
-    for d in &host.extra_denied {
+    for d in denied {
         if path.starts_with(d) || d.starts_with(path) {
             bail!(
                 "refusing to mount {}: it contains fortling's own state",
@@ -407,7 +455,7 @@ fn check_allowed(path: &Path, host: &HostContext) -> Result<()> {
             );
         }
     }
-    let Some(home) = &host.home else {
+    let Some(home) = home else {
         return Ok(());
     };
     if home.starts_with(path) {
@@ -416,26 +464,6 @@ fn check_allowed(path: &Path, host: &HostContext) -> Result<()> {
             path.display()
         );
     }
-    const SENSITIVE: &[&str] = &[
-        ".ssh",
-        ".aws",
-        ".gnupg",
-        ".kube",
-        ".docker",
-        ".netrc",
-        ".git-credentials",
-        ".npmrc",
-        ".pypirc",
-        ".config/gcloud",
-        ".config/gh",
-        ".azure",
-        "Library/Keychains",
-        ".local/share/keyrings",
-        ".password-store",
-        ".claude",
-        ".codex",
-        ".gemini",
-    ];
     for s in SENSITIVE {
         let sensitive = home.join(s);
         if path.starts_with(&sensitive) || sensitive.starts_with(path) && path != home {
@@ -482,6 +510,7 @@ mod tests {
             user: "1000:1000".into(),
             available: vec![Isolation::Container],
             extra_denied: vec![],
+            user_files: None,
         }
     }
 
@@ -581,6 +610,46 @@ mod tests {
         let t = targets(&d);
         assert!(t.contains(&("/mnt/ro/lib".into(), true)));
         assert!(t.contains(&("/mnt/ro/lib-2".into(), true)));
+    }
+
+    #[test]
+    fn user_files_are_mounted_read_only() {
+        let r = repo("version: 1\nagent: { name: claude-code }\n");
+        let mut h = host(&r);
+        h.user_files = Some(r.home.join("state/user"));
+        let t = targets(&build_yaml(&r, &h).unwrap());
+        for target in [
+            "/usr/share/fortling",
+            "/mnt/ro/user",
+            "/etc/claude-code/CLAUDE.md",
+        ] {
+            assert!(t.contains(&(target.into(), true)), "{target}: {t:?}");
+        }
+    }
+
+    #[test]
+    fn a_custom_agent_gets_no_instructions_mount() {
+        let r = repo("version: 1\nagent: { name: custom, command: [sh] }\n");
+        let mut h = host(&r);
+        h.user_files = Some(r.home.join("state/user"));
+        let d = build_yaml(&r, &h).unwrap();
+        assert!(
+            d.sandbox
+                .mounts
+                .iter()
+                .all(|m| !m.host.ends_with("instructions.md"))
+        );
+        assert!(targets(&d).contains(&("/mnt/ro/user".into(), true)));
+    }
+
+    #[test]
+    fn a_readonly_folder_named_user_is_renamed() {
+        let r = repo("version: 1\nworkspace: { readonly: [~/data/user] }\n");
+        fs::create_dir_all(r.home.join("data/user")).unwrap();
+        let mut h = host(&r);
+        h.user_files = Some(r.home.join("state/user"));
+        let t = targets(&build_yaml(&r, &h).unwrap());
+        assert!(t.contains(&("/mnt/ro/user-2".into(), true)), "{t:?}");
     }
 
     #[test]

@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
+use fortling_api::files::{FilesReport, FilesUpdate, SharedFile};
 use fortling_api::{
     AgentCli, NeedsApproval, Pending, PendingReason, Phase, SessionStatus, UpRequest, UpResponse,
     exec,
@@ -41,6 +42,7 @@ use crate::images;
 use crate::preview;
 use crate::sandbox::{self, Desired, HostContext, NetPlan};
 use crate::terminal;
+use crate::user_files::{self, Guard};
 
 /// Why a sandbox that is not running cannot be used, and how to get it back.
 /// `limit` is the timeout that stopped it, if one did.
@@ -435,6 +437,7 @@ impl Daemon {
             available: caps.isolation,
             extra_denied: vec![self.cfg.state_dir.clone()],
             helper_image: self.cfg.proxy_image.clone(),
+            user_files: None,
         })
     }
 
@@ -729,7 +732,9 @@ impl Daemon {
         {
             old_driver.destroy(&id).await.map_err(anyhow::Error::from)?;
         }
-        let host = self.host_context(driver.as_ref()).await?;
+        let mut host = self.host_context(driver.as_ref()).await?;
+        let shared_dir = user_files::dir(&self.cfg.state_dir, &id);
+        host.user_files = Some(shared_dir.clone());
         let old_placeholders = existing
             .as_ref()
             .map(|r| r.placeholders.clone())
@@ -747,6 +752,14 @@ impl Daemon {
             &image,
         )
         .map_err(UpError::Invalid)?;
+        // Only `up` copies the user's files (D80).
+        let shared_warnings = {
+            let (dir, guard, files) = (shared_dir.clone(), self.guard(), settings.files.clone());
+            tokio::task::spawn_blocking(move || user_files::write(&dir, &guard, &files))
+                .await
+                .map_err(anyhow::Error::from)??
+        };
+        user_files::write_note(&shared_dir, &spec, &desired.sandbox)?;
         let mut actions = build_actions;
         actions.extend(self.apply_to_session(driver.as_ref(), &desired).await?);
         if let Some(p) = &prepared {
@@ -790,6 +803,7 @@ impl Daemon {
         let mut warnings = spec_warnings;
         warnings.extend(image_warnings);
         warnings.extend(desired.warnings);
+        warnings.extend(shared_warnings);
         sessions.insert(
             id.clone(),
             Session {
@@ -890,6 +904,55 @@ impl Daemon {
         std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
+    }
+
+    /// The shared-files folder a session's last `up` wrote. Sessions without
+    /// one are left as they are until the next `up`.
+    fn shared_dir(&self, id: &str) -> Option<PathBuf> {
+        Some(user_files::dir(&self.cfg.state_dir, id)).filter(|d| user_files::ready(d))
+    }
+
+    fn guard(&self) -> Guard {
+        Guard::new(self.cfg.home.as_deref(), &self.cfg.state_dir)
+    }
+
+    async fn scan(&self, files: Vec<SharedFile>) -> Result<FilesReport> {
+        let guard = self.guard();
+        Ok(tokio::task::spawn_blocking(move || user_files::report(&guard, &files)).await?)
+    }
+
+    /// The user's shared files, and what each would share now.
+    pub async fn files(&self) -> Result<FilesReport> {
+        self.scan(self.user_settings()?.files).await
+    }
+
+    /// What a changed list would share. Saves nothing.
+    pub async fn check_files(&self, update: FilesUpdate) -> Result<FilesReport> {
+        let files = user_files::normalize(update.files, self.cfg.home.as_deref())?;
+        self.scan(files).await
+    }
+
+    /// Save the list. A new entry that cannot be shared is refused; a saved one
+    /// that has since broken does not stop other changes. Sessions pick the
+    /// list up at their next `up`.
+    pub async fn set_files(&self, update: FilesUpdate) -> Result<FilesReport> {
+        let files = user_files::normalize(update.files, self.cfg.home.as_deref())?;
+        let report = self.scan(files.clone()).await?;
+        let mut settings = self.user_settings()?;
+        for e in &report.entries {
+            let saved = settings
+                .files
+                .iter()
+                .any(|f| f.path == e.entry.path && f.kind == e.entry.kind);
+            if let Some(error) = &e.error
+                && !saved
+            {
+                bail!("{}: {error}", e.entry.path.display());
+            }
+        }
+        settings.files = files;
+        self.save_settings(&settings)?;
+        Ok(report)
     }
 
     /// The effective agent catalog (built-in, signed update, local file).
@@ -1529,7 +1592,8 @@ impl Daemon {
             // Gone or stopped behind our back: bring it back to the applied spec.
             _ => {
                 tracing::info!(session = %r.id, "sandbox missing or stopped: reconciling");
-                let host = self.host_context(driver.as_ref()).await?;
+                let mut host = self.host_context(driver.as_ref()).await?;
+                host.user_files = self.shared_dir(&r.id);
                 let p = self
                     .prepare(&r.id, &r.applied, &r.placeholders, Read::Background)
                     .await?;
@@ -1664,7 +1728,8 @@ impl Daemon {
             }
         };
         let driver = self.driver(&r.driver)?;
-        let host = self.host_context(driver.as_ref()).await?;
+        let mut host = self.host_context(driver.as_ref()).await?;
+        host.user_files = self.shared_dir(&r.id);
         let prepared = match self
             .prepare(&r.id, &spec, &r.placeholders, Read::Background)
             .await
@@ -1702,6 +1767,10 @@ impl Daemon {
                 changes,
             });
             return Ok(());
+        }
+        // The note lists the allowed hosts and mounts.
+        if let Some(dir) = &host.user_files {
+            user_files::write_note(dir, &spec, &desired.sandbox)?;
         }
         let actions = self.apply_to_session(driver.as_ref(), &desired).await?;
         let id = s.record.id.clone();

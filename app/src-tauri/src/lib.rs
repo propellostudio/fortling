@@ -9,6 +9,7 @@ mod clipboard;
 mod preview;
 mod windows;
 
+use fortling_api::files::{FilesReport, FilesUpdate, SharedFile};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -646,6 +647,40 @@ fn resolve_text(text: &str, profile: Option<&str>) -> Result<ResolvedView, Strin
 async fn auth_list() -> Result<Vec<fortling_api::AgentAuthStatus>, String> {
     client()?
         .expect::<(), _>(fortling_client::Method::GET, "/v1/auth", None)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// The user's shared files (D80), and what each would share now.
+#[tauri::command]
+async fn files_list() -> Result<FilesReport, String> {
+    client()?
+        .expect::<(), _>(fortling_client::Method::GET, "/v1/files", None)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// What a changed list would share. Saves nothing.
+#[tauri::command]
+async fn files_check(files: Vec<SharedFile>) -> Result<FilesReport, String> {
+    client()?
+        .expect(
+            fortling_client::Method::POST,
+            "/v1/files/check",
+            Some(&FilesUpdate { files }),
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn files_save(files: Vec<SharedFile>) -> Result<FilesReport, String> {
+    client()?
+        .expect(
+            fortling_client::Method::PUT,
+            "/v1/files",
+            Some(&FilesUpdate { files }),
+        )
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -1331,6 +1366,9 @@ pub fn run() {
             agent_update,
             auth_list,
             auth_connect,
+            files_list,
+            files_check,
+            files_save,
             github_origin,
             github_open_token_page,
             github_status,

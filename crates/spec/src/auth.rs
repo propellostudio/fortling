@@ -20,6 +20,7 @@
 //! is bound to the approved hosts only.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 pub use fortling_catalog::{Agent, Catalog, Credential};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,32 @@ pub struct UserSettings {
     /// GitHub repositories (`owner/name`, lower case) the user connected.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub github: BTreeSet<String>,
+    /// Files and folders of the user's own, shared read-only with the agent
+    /// (D80). Instruction files are combined in this order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SharedFile>,
+}
+
+/// How a shared entry reaches the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SharedKind {
+    /// Added to the instructions the agent reads. A file.
+    Instructions,
+    /// Available to read under `/mnt/ro/user`. A file or folder.
+    Reference,
+}
+
+/// One file or folder the user shares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedFile {
+    /// Absolute path on the host, as chosen.
+    pub path: PathBuf,
+    pub kind: SharedKind,
+    /// Files that look secret but are shared anyway: paths relative to `path`
+    /// (folders end in `/`), or `""` for `path` itself.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub include: BTreeSet<String>,
 }
 
 /// The variable (and secret name) a GitHub token is injected as; `gh` reads it.
@@ -189,6 +216,13 @@ mod tests {
             settings: s,
             catalog: builtin(),
         }
+    }
+
+    #[test]
+    fn settings_without_shared_files_stay_as_they_were() {
+        let s: UserSettings = serde_json::from_str(r#"{"auth":{}}"#).unwrap();
+        assert!(s.files.is_empty());
+        assert!(!serde_json::to_string(&s).unwrap().contains("files"));
     }
 
     #[test]

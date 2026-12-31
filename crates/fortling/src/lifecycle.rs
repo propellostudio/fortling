@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use fortling::client::{Client, Reply, error_from};
 use fortling::daemon::{Config, Daemon, describe_changes, human_bytes};
+use fortling_api::files::{EntryReport, FilesReport, FilesUpdate, SharedFile, SharedKind};
 use fortling_api::{
     NeedsApproval, Phase, SessionStatus, TermSize, UpRequest, UpResponse, agent, exec,
 };
@@ -558,6 +559,160 @@ pub async fn down(spec_path: &Path, purge: bool) -> Result<()> {
     if !purge {
         println!("{id}: kept its home and package caches (fortling down --purge removes them)");
     }
+    Ok(())
+}
+
+async fn files_report() -> Result<FilesReport> {
+    client()?
+        .expect::<(), _>(Method::GET, "/v1/files", None)
+        .await
+}
+
+fn print_entry(e: &EntryReport) {
+    let kind = match e.entry.kind {
+        SharedKind::Instructions => "instructions",
+        SharedKind::Reference => "reference",
+    };
+    println!("{kind:<12} {}", e.entry.path.display());
+    if let Some(error) = &e.error {
+        println!("  not shared: {error}");
+        return;
+    }
+    for f in &e.files {
+        let name = if f.path.is_empty() {
+            "(itself)"
+        } else {
+            &f.path
+        };
+        match (&f.flagged, f.shared) {
+            (Some(why), true) => println!("  {name}: shared although {why}"),
+            (Some(why), false) => println!("  {name}: left out, {why}"),
+            (None, _) => println!("  {name}"),
+        }
+    }
+    for note in &e.notes {
+        println!("  {note}");
+    }
+}
+
+/// `fortling files`: what is shared.
+pub async fn files_list(json: bool) -> Result<()> {
+    let report = files_report().await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else if report.entries.is_empty() {
+        println!("nothing is shared (fortling files add <path>)");
+    } else {
+        report.entries.iter().for_each(print_entry);
+    }
+    Ok(())
+}
+
+pub async fn files_add(
+    paths: &[PathBuf],
+    instructions: bool,
+    include: &[PathBuf],
+    yes: bool,
+) -> Result<()> {
+    let kind = if instructions {
+        SharedKind::Instructions
+    } else {
+        SharedKind::Reference
+    };
+    let paths = paths
+        .iter()
+        .map(std::path::absolute)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut added: Vec<SharedFile> = paths
+        .iter()
+        .map(|path| SharedFile {
+            path: path.clone(),
+            kind,
+            include: Default::default(),
+        })
+        .collect();
+    for file in include {
+        let file = std::path::absolute(file)?;
+        let Some((entry, rest)) = added.iter_mut().find_map(|e| {
+            let rest = file.strip_prefix(&e.path).ok()?.to_path_buf();
+            Some((e, rest))
+        }) else {
+            bail!("{}: not inside a path being added", file.display());
+        };
+        let mut key = rest.to_string_lossy().into_owned();
+        if !key.is_empty() && file.is_dir() {
+            key.push('/');
+        }
+        entry.include.insert(key);
+    }
+    let mut files: Vec<SharedFile> = files_report()
+        .await?
+        .entries
+        .into_iter()
+        .map(|e| e.entry)
+        .collect();
+    for mut new in added {
+        match files.iter_mut().find(|f| f.path == new.path) {
+            Some(old) => {
+                new.include.extend(old.include.iter().cloned());
+                *old = new;
+            }
+            None => files.push(new),
+        }
+    }
+    let update = FilesUpdate { files };
+    let report: FilesReport = client()?
+        .expect(Method::POST, "/v1/files/check", Some(&update))
+        .await?;
+    for e in report
+        .entries
+        .iter()
+        .filter(|e| paths.contains(&e.entry.path))
+    {
+        print_entry(e);
+        if let Some(error) = &e.error {
+            bail!("{}: {error}", e.entry.path.display());
+        }
+    }
+    eprintln!("{}", fortling_api::files::WARNING);
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            bail!("not saved (re-run with --yes to save without asking)");
+        }
+        eprint!("Share these? [y/N] ");
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if !matches!(line.trim(), "y" | "Y" | "yes") {
+            bail!("not saved");
+        }
+    }
+    client()?
+        .expect::<_, FilesReport>(Method::PUT, "/v1/files", Some(&update))
+        .await?;
+    println!("saved: sessions pick this up at their next `fortling up`");
+    Ok(())
+}
+
+pub async fn files_remove(paths: &[PathBuf]) -> Result<()> {
+    let mut files: Vec<SharedFile> = files_report()
+        .await?
+        .entries
+        .into_iter()
+        .map(|e| e.entry)
+        .collect();
+    for path in paths {
+        let path = std::path::absolute(path)?;
+        let before = files.len();
+        files.retain(|f| f.path != path);
+        if files.len() == before {
+            bail!("{}: not shared", path.display());
+        }
+    }
+    client()?
+        .expect::<_, FilesReport>(Method::PUT, "/v1/files", Some(&FilesUpdate { files }))
+        .await?;
+    println!("removed: sessions pick this up at their next `fortling up`");
     Ok(())
 }
 

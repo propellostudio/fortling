@@ -12,6 +12,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use fortling_api::files::{FilesReport, FilesUpdate};
 use fortling_api::{ErrorBody, UpRequest, Version, agent, exec};
 use fortling_driver::ExecOutput;
 use futures_util::{SinkExt, StreamExt};
@@ -43,6 +44,8 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/sessions/{id}/down", post(down))
         .route("/v1/agents", get(agents))
         .route("/v1/auth", get(auth))
+        .route("/v1/files", get(files).put(set_files))
+        .route("/v1/files/check", post(check_files))
         .route("/v1/auth/{agent}", put(set_auth))
         .route("/v1/github/{owner}/{repo}", get(github).put(set_github))
         .route("/v1/agents/{name}/update", post(update_agent))
@@ -132,6 +135,25 @@ async fn agents(State(d): State<AppState>, Query(q): Query<AgentsQuery>) -> Resp
         Ok(v) => Json(v).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
+}
+
+fn files_reply(r: anyhow::Result<FilesReport>) -> Response {
+    match r {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn files(State(d): State<AppState>) -> Response {
+    files_reply(d.files().await)
+}
+
+async fn set_files(State(d): State<AppState>, Json(body): Json<FilesUpdate>) -> Response {
+    files_reply(d.set_files(body).await)
+}
+
+async fn check_files(State(d): State<AppState>, Json(body): Json<FilesUpdate>) -> Response {
+    files_reply(d.check_files(body).await)
 }
 
 async fn auth(State(d): State<AppState>) -> Response {

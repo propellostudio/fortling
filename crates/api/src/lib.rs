@@ -21,6 +21,9 @@
 //! | POST   | /v1/agents/{name}/update      | [`AgentUpdate`] → [`AgentUpdated`] (builds; minutes) |
 //! | GET    | /v1/sessions/{id}/previews    | → `Vec<`[`Preview`]`>`     |
 //! | POST   | /v1/sessions/{id}/previews/{port} | [`PreviewSettings`] → [`Preview`] |
+//! | GET    | /v1/files                     | → [`files::FilesReport`]   |
+//! | PUT    | /v1/files                     | [`files::FilesUpdate`] → [`files::FilesReport`] |
+//! | POST   | /v1/files/check               | [`files::FilesUpdate`] → [`files::FilesReport`], saves nothing |
 //!
 //! Previews themselves are served on 127.0.0.1 ([`Version::preview_port`], 7770
 //! by default) at `http://<session>-<port>.localhost:<preview port>/`.
@@ -28,6 +31,7 @@
 //! Errors are a non-2xx status with an [`ErrorBody`].
 
 pub mod attach;
+pub mod files;
 
 use std::path::{Path, PathBuf};
 

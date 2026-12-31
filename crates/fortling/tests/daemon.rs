@@ -225,7 +225,10 @@ async fn spec_and_protected_paths_are_read_only() {
         [
             "/workspace/.git/hooks",
             "/workspace/.git/config",
-            "/workspace/agent.yaml"
+            "/workspace/agent.yaml",
+            "/usr/share/fortling",
+            "/mnt/ro/user",
+            "/etc/claude-code/CLAUDE.md"
         ]
     );
     assert_eq!(spec.mounts.iter().filter(|m| !m.readonly).count(), 1);

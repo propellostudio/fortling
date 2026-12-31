@@ -696,7 +696,10 @@ M1's tmpfs) and `<id>-cache` at `/var/cache/fortling`. npm, pip, Go and Yarn are
 pointed at the cache with environment variables. They are labelled with the
 session, survive `fortling down` and are removed by `fortling down --purge`. Before
 first use a one-shot container chowns each new volume to the sandbox user; it
-has only CAP_CHOWN and no network.
+has only CAP_CHOWN and no network. Where a file is mounted inside the home volume
+(D80), another one-shot container, running as the sandbox user with no
+capabilities, first creates the file and its folders: the runtime would create
+them as root.
 
 Volumes are per repo, not shared: a cache shared between repos would let one
 repo's agent plant a poisoned package or a credential helper for another's. A
@@ -1358,23 +1361,28 @@ daemon and drives Docker; stripping the quarantine attribute in a Homebrew tap,
 which skips Gatekeeper for every user and leaves the keychain prompts; and
 ad-hoc signing, which Gatekeeper does not accept.
 
-## D80. A user's own files, and a note about fortling, reach the agent (planned)
+## D80. A user's own files, and a note about fortling, reach the agent
 
-Not built yet. Personal instructions and reference files live outside the repo,
+Personal instructions and reference files live outside the repo,
 and the agent has no way to learn how fortling works.
 
 **Choosing files.** Settings take a list of any number of files and folders.
-Each entry is either *instructions* or *reference files*. The list is kept in
+Each entry is either *instructions* (a text file up to 256 KiB) or *reference
+files* (a file or folder). The list is kept in
 `<state>/settings.json`, as the sign-in choice is (D49), and `agent.yaml` cannot
 add to it, so a repo cannot ask for a user's files. Changing the list needs no
 approval.
 
 **Copies, not live mounts.** At each `up`, fortling copies the entries into its
-state directory, readable only by the user, and mounts the copies read-only.
+state directory, inside a folder only the user can enter, and mounts the copies
+read-only.
 The agent sees only what was checked. A live mount would show a sensitive file
 as soon as it was added to a shared folder, a single-file mount can go stale
 when an editor saves by renaming, and a symlink leading outside a mounted folder
-dangles. The cost is that edits apply at the next `up`.
+dangles. The cost is that edits apply at the next `up`. What is mounted is
+rewritten in place, so new contents never recreate the sandbox. The daemon's
+own reconciling never copies: it mounts what the last `up` wrote. Sandboxes
+from an earlier version are recreated once, at their next `up`.
 
 **What can be shared.**
 
@@ -1389,6 +1397,9 @@ dangles. The cost is that edits apply at the next `up`.
   with a warning.
 
 The check cannot recognize every secret, such as a password written in notes.
+`.git` and `node_modules` folders are skipped, the limits of attachments (D74)
+apply, and every `up` warns about each flagged file it leaves out. Files that an
+instruction file imports by relative path are not followed.
 
 **The warning in Settings.** It is shown up front, where entries are added, not
 only when saving:
@@ -1417,9 +1428,9 @@ The note guides the agent. The proxy and the mounts do the enforcing.
 
 **Delivery.** The note and the instruction entries, in the listed order, make
 one file, mounted where the agent reads instructions, so it also applies to an
-agent started by hand. Reference files appear under `/mnt/ro/user/<name>`, with
-the suffixes of D22 on name clashes. The intended targets, to be confirmed
-against each agent's documentation:
+agent started by hand. Reference files appear under `/mnt/ro/user/<name>`
+(`notes-2.md` on a name clash), and the schema and docs under
+`/usr/share/fortling`. The targets:
 
 | Agent | Target in the sandbox |
 |---|---|
@@ -1429,10 +1440,10 @@ against each agent's documentation:
 | opencode | `~/.config/opencode/AGENTS.md` |
 
 A mount over a file in the agent's home hides the one in the home volume (D47)
-while the sandbox runs. If the agent catalog (D51) names the targets, fortling
-must restrict them to known locations, so that a catalog update cannot place a
-user's files elsewhere. A `custom` agent has no target: it gets the reference
-files only.
+while the sandbox runs. The targets are compiled in rather than read from the
+agent catalog (D51), so that a catalog update cannot place a user's files
+elsewhere. A `custom` agent, or one a catalog update adds, has no target: it
+gets the reference files only.
 
 **First version.** Instruction and reference files. Skills and commands can
 follow. Agent settings, hooks and MCP configuration are left out: they often

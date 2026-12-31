@@ -751,7 +751,7 @@
     if (auth) add("Agent", "Change sign-in…", openConnect);
     if (github) add("Agent", "Change GitHub connection…", () => (githubSheet = "edit"));
     if (inSession) {
-      const sections = { network: "Network", secrets: "Secrets", workspace: "Files", runtime: "Machine", agent: "Agent", resolved: "Resolved spec" };
+      const sections = { network: "Network", secrets: "Secrets", workspace: "Files", runtime: "Machine", agent: "Agent", yours: "Your files", resolved: "Resolved spec" };
       for (const [section, label] of Object.entries(sections)) add("Settings", label, () => openSettings(section));
     }
     add("Project", "Open project…", pick, openKey);
