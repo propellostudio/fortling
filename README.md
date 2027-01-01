@@ -98,13 +98,32 @@ The [JSON Schema](schema/agent.schema.json) documents every field.
 ## Requirements
 
 - Linux or macOS. The Linux packages need glibc 2.35 or newer (Ubuntu 22.04+,
-  Debian 12+, or a current Fedora). There are no macOS packages yet:
-  [build from source](#build-from-source).
+  Debian 12+, or a current Fedora).
 - A Docker Engine (Docker Desktop, OrbStack, Colima, or Docker on Linux) that your
   user can access. Optional on Linux: [gVisor](https://gvisor.dev) (`runsc`) for
   the `gvisor` isolation tier. On macOS gVisor isn't available, and sessions fall
   back to `container` isolation with a warning.
 - For stored credentials on Linux: a Secret Service keyring, such as GNOME Keyring.
+
+## Install on macOS
+
+Download the signed and notarized disk image for your Mac.
+
+- [Apple Silicon (arm64)](https://github.com/propellostudio/fortling/releases/latest/download/fortling-macos-arm64.dmg)
+- [Intel (x86_64)](https://github.com/propellostudio/fortling/releases/latest/download/fortling-macos-x86_64.dmg)
+
+Open the disk image, drag **fortling** to **Applications**, then open it from
+**Applications**. Make sure your Docker engine is running before starting an agent.
+
+The release also provides a standalone archive for the command line.
+
+```sh
+arch=$(uname -m)
+curl -fLO "https://github.com/propellostudio/fortling/releases/latest/download/fortling-macos-$arch.tar.gz"
+tar -xzf "fortling-macos-$arch.tar.gz"
+sudo install -d /usr/local/bin
+sudo install "fortling-macos-$arch/fortling" /usr/local/bin/fortling
+```
 
 ## Install on Linux
 
@@ -214,8 +233,7 @@ fortling daemon stop | restart                      # the background daemon (sta
 
 ## Known limitations
 
-- Packages for Linux only, and they aren't signed; `SHA256SUMS` lists their
-  checksums. On macOS, build from source.
+- Linux packages are unsigned. `SHA256SUMS` lists their checksums.
 - On macOS, development builds aren't code-signed, so the keychain asks again
   after every rebuild.
 - Shell commands in the activity log come from a hook inside the sandbox: bash
