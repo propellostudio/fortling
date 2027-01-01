@@ -1436,7 +1436,7 @@ agent started by hand. Reference files appear under `/mnt/ro/user/<name>`
 |---|---|
 | Claude Code | `/etc/claude-code/CLAUDE.md` |
 | Codex | `~/.codex/AGENTS.md` |
-| Gemini CLI | `~/.gemini/GEMINI.md` |
+| Gemini CLI | `~/.gemini/fortling.md`, imported by `~/.gemini/GEMINI.md`, which stays writable for saved memories |
 | opencode | `~/.config/opencode/AGENTS.md` |
 
 A mount over a file in the agent's home hides the one in the home volume (D47)

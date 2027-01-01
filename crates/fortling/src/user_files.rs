@@ -16,13 +16,14 @@ use std::fs::{self, OpenOptions, Permissions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use fortling_api::attach::{
     MAX_ENTRIES, MAX_FILE, MAX_TOTAL, looks_secret, safe_name, unique_name,
 };
 use fortling_api::files::{EntryReport, FileReport, FilesReport, SharedFile, SharedKind};
-use fortling_driver::SandboxSpec;
+use fortling_driver::{SandboxDriver, SandboxSpec, run_to_completion};
 use fortling_spec::ResolvedSpec;
 use fortling_spec::model::{EgressDefault, Preset};
 
@@ -69,17 +70,52 @@ pub fn ready(dir: &Path) -> bool {
     dir.join(NOTE).is_file()
 }
 
-/// Where `agent` reads instructions in the sandbox. Fixed here, not in the
+/// Where the note is mounted for `agent` to read with its instructions. Fixed here, not in the
 /// agent catalog, so that a catalog update cannot place the user's files
 /// elsewhere.
-pub fn target(agent: &str) -> Option<&'static str> {
-    match agent {
-        "claude-code" => Some("/etc/claude-code/CLAUDE.md"),
-        "codex" => Some("/home/agent/.codex/AGENTS.md"),
-        "gemini-cli" => Some("/home/agent/.gemini/GEMINI.md"),
-        "opencode" => Some("/home/agent/.config/opencode/AGENTS.md"),
-        _ => None,
+pub fn target(agent: &str) -> Option<String> {
+    let in_home = match agent {
+        // The system-wide file, outside the home folder.
+        "claude-code" => return Some("/etc/claude-code/CLAUDE.md".into()),
+        "codex" => ".codex/AGENTS.md",
+        // Beside GEMINI.md, which Gemini writes to; see `import_note`.
+        "gemini-cli" => ".gemini/fortling.md",
+        "opencode" => ".config/opencode/AGENTS.md",
+        _ => return None,
+    };
+    Some(format!("{HOME}/{in_home}"))
+}
+
+/// Make `agent` read the note, if it takes a line in a file of its own to do
+/// so. Gemini CLI saves memories to its `GEMINI.md`, so that file stays
+/// writable and imports the note. Returns a warning if the line cannot be added.
+pub async fn import_note(driver: &dyn SandboxDriver, id: &str, agent: &str) -> Option<String> {
+    /// `$1`: the instruction file; `$2`: the line it needs.
+    const ADD: &str = r#"mkdir -p "${1%/*}" && { grep -qxF "$2" "$1" 2>/dev/null || printf '\n%s\n' "$2" >> "$1"; }"#;
+    if agent != "gemini-cli" {
+        return None;
     }
+    let file = format!("{HOME}/.gemini/GEMINI.md");
+    let cmd = [
+        "sh",
+        "-c",
+        ADD,
+        "fortling-import",
+        file.as_str(),
+        "@./fortling.md",
+    ];
+    let run = run_to_completion(driver, id, &cmd);
+    let error = match tokio::time::timeout(Duration::from_secs(10), run).await {
+        Ok(Ok((0, _, _))) => return None,
+        Ok(Ok((code, _, err))) => {
+            format!("exit {code}: {}", String::from_utf8_lossy(&err).trim())
+        }
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "timed out".into(),
+    };
+    Some(format!(
+        "{file}: could not add the fortling note and your instructions to it: {error}"
+    ))
 }
 
 /// What may be shared.
@@ -913,7 +949,11 @@ mod tests {
 
     #[test]
     fn targets_are_fixed() {
-        assert_eq!(target("claude-code"), Some("/etc/claude-code/CLAUDE.md"));
+        assert_eq!(
+            target("claude-code").as_deref(),
+            Some("/etc/claude-code/CLAUDE.md")
+        );
+        assert_eq!(target("codex"), Some(format!("{HOME}/.codex/AGENTS.md")));
         assert_eq!(target("custom"), None);
         for name in fortling_spec::catalog::builtin().agents.keys() {
             assert!(target(name).is_some(), "{name}");

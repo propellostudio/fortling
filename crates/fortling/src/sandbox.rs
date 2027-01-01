@@ -202,7 +202,7 @@ pub fn build(
         add(user_files::DOCS_DIR, user_files::DOCS);
         add(user_files::FILES_DIR, user_files::REFERENCE);
         if let Some(target) = user_files::target(&spec.agent.name) {
-            add(user_files::NOTE, target);
+            add(user_files::NOTE, &target);
         }
     }
 

@@ -153,6 +153,19 @@ async fn edits_apply_at_the_next_up_without_recreating() {
 }
 
 #[tokio::test]
+async fn gemini_imports_the_note_into_its_own_file() {
+    let e = env(&SPEC.replace("claude-code", "gemini-cli"));
+    e.up().await;
+    assert!(e.mounted("/home/agent/.gemini/fortling.md"));
+    assert!(!e.mounted("/home/agent/.gemini/GEMINI.md"));
+    let imported = e.fake.exec_requests().iter().any(|(_, r)| {
+        r.cmd.iter().any(|a| a == "@./fortling.md")
+            && r.cmd.iter().any(|a| a == "/home/agent/.gemini/GEMINI.md")
+    });
+    assert!(imported);
+}
+
+#[tokio::test]
 async fn background_work_does_not_copy_again() {
     let e = env(SPEC);
     let notes = e.file("notes.md", "one");

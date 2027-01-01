@@ -753,7 +753,7 @@ impl Daemon {
         )
         .map_err(UpError::Invalid)?;
         // Only `up` copies the user's files (D80).
-        let shared_warnings = {
+        let mut shared_warnings = {
             let (dir, guard, files) = (shared_dir.clone(), self.guard(), settings.files.clone());
             tokio::task::spawn_blocking(move || user_files::write(&dir, &guard, &files))
                 .await
@@ -762,6 +762,8 @@ impl Daemon {
         user_files::write_note(&shared_dir, &spec, &desired.sandbox)?;
         let mut actions = build_actions;
         actions.extend(self.apply_to_session(driver.as_ref(), &desired).await?);
+        shared_warnings
+            .extend(user_files::import_note(driver.as_ref(), &id, &spec.agent.name).await);
         if let Some(p) = &prepared {
             self.push_egress(driver.as_ref(), &id, &spec, p).await?;
             actions.push(egress_summary(&spec));
