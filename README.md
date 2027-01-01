@@ -14,7 +14,7 @@ on your machine, with security defaults you'd otherwise have to build yourself:
   worthless.
 - **Only your repo is mounted.** Read-write at `/workspace`, with `.git/hooks`
   and `.git/config` read-only because your host runs them. Nothing else from
-  your machine.
+  your machine, unless you share it yourself.
 - **You approve anything that widens access.** An edit to `agent.yaml` that
   allows a new host, mounts a path or adds a secret waits for your approval,
   whoever made it. Narrowing edits apply right away.
@@ -186,6 +186,7 @@ fortling logs [--type command|file|network|secret|blocked|warning]
 fortling allow <host>                               # allow a blocked host (shows the diff first)
 fortling stop | down [--purge]                      # stop, or remove (with its caches)
 fortling auth [connect <agent>]                     # agent sign-in
+fortling files [add <path>... | remove <path>...]   # your own files, shared read-only with agents
 fortling secrets set|check                          # project secrets in the keychain
 fortling agents [update <agent>]                    # agent CLI versions
 fortling catalog                                    # the agents fortling knows
@@ -205,6 +206,11 @@ fortling daemon stop | restart                      # the background daemon (sta
 - **Settings:** a form for `agent.yaml`, generated from the schema. Each field
   shows which layer set it. Saving shows the diff and keeps your comments.
 - **Access:** what the sandbox may reach and use, in plain words.
+- **Personal files:** instructions and reference files of your own, shared read-only
+  with the agent in every project (Settings, or `fortling files`). The agent can
+  read all of them and send them to its model provider or any allowed host.
+  Credential locations are refused, and files that look secret are left out
+  unless you include them; that check will miss some things.
 
 ## Known limitations
 

@@ -307,6 +307,59 @@ fn own_image_is_checked() {
     }
 }
 
+/// The note is mounted inside the home volume, and the folder made for it stays
+/// the agent's to write in, on a new volume and on a kept one.
+fn home_stays_writable(isolation: &str, agent: &str, check: &str) {
+    let d = start_daemon();
+    let repo = d.home.join(format!("src/{agent}-{isolation}"));
+    std::fs::create_dir_all(&repo).unwrap();
+    write_repo(
+        &repo,
+        &format!(
+            "version: 1\nagent: {{ name: {agent}, command: [sh] }}\nruntime: {{ driver: docker, isolation: {isolation}, image: base/node-24 }}\n"
+        ),
+    );
+    let rules = d.home.join("rules.md");
+    std::fs::write(&rules, "rule-from-the-user\n").unwrap();
+    let _cleanup = DownOnDrop {
+        d: &d,
+        repo: repo.clone(),
+    };
+    d.ok(
+        &[
+            "files",
+            "add",
+            rules.to_str().unwrap(),
+            "--instructions",
+            "--yes",
+        ],
+        &repo,
+    );
+    for _ in 0..2 {
+        d.ok(&["up", "--yes"], &repo);
+        d.ok(&["exec", "--", "sh", "-c", check], &repo);
+        d.ok(&["down"], &repo);
+    }
+}
+
+fn notes_leave_the_home_writable(isolation: &str) {
+    const CODEX: &str = r#"set -e
+        grep -q rule-from-the-user ~/.codex/AGENTS.md
+        grep -q 'Working in fortling' ~/.codex/AGENTS.md
+        if (echo x >> ~/.codex/AGENTS.md) 2>/dev/null; then exit 1; fi
+        test "$(stat -c %u ~/.codex)" = "$(id -u)"
+        touch ~/.codex/written
+        test -r /usr/share/fortling/agent.schema.json"#;
+    // Gemini's own file stays writable and imports the note once.
+    const GEMINI: &str = r#"set -e
+        grep -q rule-from-the-user ~/.gemini/fortling.md
+        if (echo x >> ~/.gemini/fortling.md) 2>/dev/null; then exit 1; fi
+        test "$(grep -cxF '@./fortling.md' ~/.gemini/GEMINI.md)" = 1
+        echo remembered >> ~/.gemini/GEMINI.md"#;
+    home_stays_writable(isolation, "codex", CODEX);
+    home_stays_writable(isolation, "gemini-cli", GEMINI);
+}
+
 fn run(f: impl std::future::Future<Output = ()>) {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -322,6 +375,7 @@ fn m3_agent_terminal_container() {
             shell_session("container").await;
             claude_starts("container").await;
         });
+        notes_leave_the_home_writable("container");
     }
 }
 
@@ -339,5 +393,6 @@ fn m3_agent_terminal_gvisor() {
             shell_session("gvisor").await;
             claude_starts("gvisor").await;
         });
+        notes_leave_the_home_writable("gvisor");
     }
 }

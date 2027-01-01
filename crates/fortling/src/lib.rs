@@ -13,6 +13,7 @@ pub mod preview;
 pub mod sandbox;
 pub mod server;
 pub mod terminal;
+pub mod user_files;
 
 use std::sync::Arc;
 

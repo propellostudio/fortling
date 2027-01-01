@@ -20,6 +20,34 @@ export interface FieldOrigin {
   history?: [Layer, "replace" | "append"][];
 }
 
+export type SharedKind = "instructions" | "reference";
+
+/** One of the user's files or folders shared with the agent. */
+export interface SharedFile {
+  path: string;
+  kind: SharedKind;
+  /** Files that look secret but are shared anyway. */
+  include?: string[];
+}
+
+export interface FileReport {
+  path: string;
+  bytes: number;
+  /** Why it looks secret, if it does. */
+  flagged: string | null;
+  shared: boolean;
+}
+
+export interface EntryReport extends SharedFile {
+  error: string | null;
+  files: FileReport[];
+  notes: string[];
+}
+
+export interface FilesReport {
+  entries: EntryReport[];
+}
+
 export interface ResolvedView {
   preset: string;
   profile: string | null;
@@ -308,6 +336,12 @@ export interface Backend {
   authList(): Promise<AgentAuthStatus[]>;
   /** Store `value` (if given) in the keychain and use `credential` for `agent`. */
   authConnect(agent: string, credential: string, value: string | null): Promise<AgentAuthStatus>;
+  filesList(): Promise<FilesReport>;
+  /** What a changed list would share; saves nothing. */
+  filesCheck(files: SharedFile[]): Promise<FilesReport>;
+  filesSave(files: SharedFile[]): Promise<FilesReport>;
+  /** Choose files, or a folder, to share. */
+  pickShared(folder: boolean): Promise<string[]>;
   /** `owner/name` of the project's github.com `origin` remote, if it has one. */
   githubOrigin(repo: string): Promise<string | null>;
   /** Open GitHub's token page in the system browser, filled in for `repository`. */
@@ -376,6 +410,13 @@ const tauriBackend: Backend = {
   authList: () => invoke<AgentAuthStatus[]>("auth_list"),
   authConnect: (agent, credential, value) =>
     invoke<AgentAuthStatus>("auth_connect", { agent, credential, value }),
+  filesList: () => invoke<FilesReport>("files_list"),
+  filesCheck: (files) => invoke<FilesReport>("files_check", { files }),
+  filesSave: (files) => invoke<FilesReport>("files_save", { files }),
+  pickShared: async (folder) => {
+    const picked = await openDialog({ directory: folder, multiple: true, title: "Share with the agent" });
+    return picked === null ? [] : [picked].flat();
+  },
   githubOrigin: (repo) => invoke<string | null>("github_origin", { repo }),
   githubOpenTokenPage: (repository) => invoke("github_open_token_page", { repository }),
   githubStatus: (repository) => invoke<GithubStatus>("github_status", { repository }),
@@ -429,6 +470,10 @@ const unavailable: Backend = {
   agentUpdate: noBackend,
   authList: noBackend,
   authConnect: noBackend,
+  filesList: noBackend,
+  filesCheck: noBackend,
+  filesSave: noBackend,
+  pickShared: noBackend,
   githubOrigin: noBackend,
   githubOpenTokenPage: noBackend,
   githubStatus: noBackend,

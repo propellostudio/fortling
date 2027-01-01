@@ -225,7 +225,10 @@ async fn spec_and_protected_paths_are_read_only() {
         [
             "/workspace/.git/hooks",
             "/workspace/.git/config",
-            "/workspace/agent.yaml"
+            "/workspace/agent.yaml",
+            "/usr/share/fortling",
+            "/mnt/ro/user",
+            "/etc/claude-code/CLAUDE.md"
         ]
     );
     assert_eq!(spec.mounts.iter().filter(|m| !m.readonly).count(), 1);
@@ -372,14 +375,12 @@ async fn sessions_persist_across_restarts_and_down_forgets() {
     e.up_ok().await;
     let again = new_daemon(&e.state, e.fake.clone());
     assert_eq!(again.list().await.len(), 1);
-    // State files are private.
+    // The session's record and folder are private.
     use std::os::unix::fs::PermissionsExt;
-    let f = std::fs::read_dir(e.state.join("sessions"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap();
-    assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    for (name, mode) in [(format!("{}.json", e.id()), 0o600), (e.id(), 0o700)] {
+        let m = std::fs::metadata(e.state.join("sessions").join(&name)).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, mode, "{name}");
+    }
     assert!(again.down(&e.id()).await.unwrap());
     assert!(again.list().await.is_empty());
     assert!(new_daemon(&e.state, e.fake.clone()).list().await.is_empty());

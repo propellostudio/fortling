@@ -1612,6 +1612,7 @@ version = "0.3.0"
 dependencies = [
  "fortling-driver",
  "fortling-policy",
+ "fortling-spec",
  "serde",
  "serde_json",
  "sha2 0.11.0",
