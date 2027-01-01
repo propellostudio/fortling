@@ -1,4 +1,4 @@
-// The list of the user's files shared with the agent (Settings → Your files),
+// The list of the user's files shared with the agent (Settings → Personal files),
 // as edits on plain data. The daemon decides what each entry would share.
 import type { EntryReport, SharedFile, SharedKind } from "./backend";
 
@@ -18,10 +18,18 @@ export function removeEntry(files: SharedFile[], at: number): SharedFile[] {
   return files.filter((_, i) => i !== at);
 }
 
+/** The next entry of the same kind above (-1) or below (1), if there is one. */
+export function neighbour(files: SharedFile[], at: number, by: -1 | 1): number | null {
+  for (let i = at + by; i >= 0 && i < files.length; i += by) {
+    if (files[i].kind === files[at].kind) return i;
+  }
+  return null;
+}
+
 /** Move an entry up (-1) or down (1); instructions are combined in list order. */
 export function moveEntry(files: SharedFile[], at: number, by: -1 | 1): SharedFile[] {
-  const to = at + by;
-  if (to < 0 || to >= files.length) return files;
+  const to = neighbour(files, at, by);
+  if (to === null) return files;
   const next = [...files];
   [next[at], next[to]] = [next[to], next[at]];
   return next;

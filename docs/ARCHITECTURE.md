@@ -72,7 +72,7 @@ app/                         Tauri 2 + Svelte 5 desktop app
   src/lib/Activity.svelte    activity tab: blocked hosts ("Allow"), the session log, filters, search
   src/lib/activity.ts        the log's wording and grouping
   src/lib/Settings.svelte    settings view: agent.yaml form per scope (base / profile), diff, save
-  src/lib/SharedFiles.svelte Settings → Your files; its list edits are in sharedFiles.ts
+  src/lib/SharedFiles.svelte Settings → Personal files; its list edits are in sharedFiles.ts
   src/lib/settingsForm.ts    the form's model: fields from the JSON Schema, text ⇄ values, changes
   tests/settingsForm.test.ts its tests (`npm test`, node --test)
   src-tauri/                 Tauri backend: a daemon client over the Unix socket;

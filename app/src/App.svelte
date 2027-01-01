@@ -719,6 +719,15 @@
     }
   }
 
+  // Stop, then Start: how a running sandbox picks up saved personal files. On
+  // the session page, where anything Start asks appears.
+  async function restartSandbox() {
+    if (loading) return;
+    page = "session";
+    await stop();
+    if (!error) await start(null);
+  }
+
   async function stop() {
     if (!session) return;
     loading = true;
@@ -751,7 +760,7 @@
     if (auth) add("Agent", "Change sign-in…", openConnect);
     if (github) add("Agent", "Change GitHub connection…", () => (githubSheet = "edit"));
     if (inSession) {
-      const sections = { network: "Network", secrets: "Secrets", workspace: "Files", runtime: "Machine", agent: "Agent", yours: "Your files", resolved: "Resolved spec" };
+      const sections = { network: "Network", secrets: "Secrets", workspace: "Project files", runtime: "Machine", agent: "Agent", yours: "Personal files", resolved: "Resolved spec" };
       for (const [section, label] of Object.entries(sections)) add("Settings", label, () => openSettings(section));
     }
     add("Project", "Open project…", pick, openKey);
@@ -874,6 +883,7 @@
       {name}
       profile={profile || null}
       onSaved={afterSaved}
+      onRestart={running ? restartSandbox : undefined}
       onBack={() => (page = "session")}
       onSignIn={auth ? openConnect : undefined}
       onGithub={github ? () => (githubSheet = "edit") : undefined}

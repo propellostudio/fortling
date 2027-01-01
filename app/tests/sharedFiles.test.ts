@@ -17,6 +17,12 @@ test("entries move and are removed", () => {
   assert.deepEqual(removeEntry(two, 0).map((f) => f.path), ["/b"]);
 });
 
+test("moving passes over entries of the other kind", () => {
+  const mixed = addPaths(addPaths(addPaths([], ["/i"], "instructions"), ["/r"], "reference"), ["/j"], "instructions");
+  assert.deepEqual(moveEntry(mixed, 2, -1).map((f) => f.path), ["/j", "/r", "/i"]);
+  assert.equal(moveEntry(mixed, 1, 1), mixed);
+});
+
 test("including a flagged file is per entry, and can be undone", () => {
   const on = setIncluded(two, 0, ".env", true);
   assert.deepEqual(on[0].include, [".env"]);

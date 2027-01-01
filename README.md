@@ -206,7 +206,7 @@ fortling daemon stop | restart                      # the background daemon (sta
 - **Settings:** a form for `agent.yaml`, generated from the schema. Each field
   shows which layer set it. Saving shows the diff and keeps your comments.
 - **Access:** what the sandbox may reach and use, in plain words.
-- **Your files:** instructions and reference files of your own, shared read-only
+- **Personal files:** instructions and reference files of your own, shared read-only
   with the agent in every project (Settings, or `fortling files`). The agent can
   read all of them and send them to its model provider or any allowed host.
   Credential locations are refused, and files that look secret are left out

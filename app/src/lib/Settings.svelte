@@ -28,6 +28,7 @@
     profile,
     draft: newFile,
     onSaved = () => {},
+    onRestart,
     onBack,
     onSignIn,
     onGithub,
@@ -42,6 +43,8 @@
     profile: string | null;
     draft?: { text: string; apply: (changes: FieldChange[]) => Promise<void> };
     onSaved?: () => void;
+    /** Stops and starts the project's sandbox, if it is running. */
+    onRestart?: () => void;
     onBack: () => void;
     /** Opens Connect, where the agent sign-in is changed. */
     onSignIn?: () => void;
@@ -137,7 +140,7 @@
   const titles: Record<string, string> = {
     agent: "Agent",
     runtime: "Machine",
-    workspace: "Files",
+    workspace: "Project files",
     network: "Network",
     secrets: "Secrets",
     preview: "Previews",
@@ -494,6 +497,7 @@
     </button>
     <h1>{newFile ? "Customize the new agent.yaml" : "Settings"}</h1>
     <span class="spacer"></span>
+    {#if section !== "yours" || newFile}
     <label class="scope muted">
       Editing
       <select
@@ -517,28 +521,30 @@
         {scopeRemoved ? "Keep this profile" : "Remove this profile"}
       </button>
     {/if}
+    {/if}
   </div>
 
   <div class="body">
     <nav aria-label="Sections">
+      {#if !newFile}<span class="group muted">This project</span>{/if}
       {#if general.length}
         <button class:on={section === "general"} aria-current={section === "general" ? "page" : undefined} onclick={() => (section = "general")}>General</button>
       {/if}
       {#each sections as f (f.key)}
         <button class:on={section === topKey(f)} aria-current={section === topKey(f) ? "page" : undefined} onclick={() => (section = topKey(f))}>{title(topKey(f))}</button>
       {/each}
-      <span class="spacer"></span>
-      {#if !newFile}
-        <button class:on={section === "yours"} aria-current={section === "yours" ? "page" : undefined} onclick={() => (section = "yours")}>Your files</button>
-      {/if}
       <button class:on={section === "resolved"} onclick={() => (section = "resolved")}>Resolved spec</button>
+      {#if !newFile}
+        <span class="group muted">All projects</span>
+        <button class:on={section === "yours"} aria-current={section === "yours" ? "page" : undefined} onclick={() => (section = "yours")}>Personal files</button>
+      {/if}
     </nav>
 
     <main>
       {#if error}<p class="error">{error}</p>{/if}
       {#if section === "yours" && !newFile}
-        <h2>Your files</h2>
-        <SharedFiles />
+        <h2>Personal files</h2>
+        <SharedFiles {onRestart} />
       {:else if scopeRemoved}
         <p class="muted">Profile {scope} will be removed from agent.yaml.</p>
       {:else if section === "resolved"}
@@ -576,7 +582,7 @@
     </main>
   </div>
 
-  <!-- Your files are saved on their own; agent.yaml's bar shows only with edits to save. -->
+  <!-- Personal files are saved on their own; agent.yaml's bar shows only with edits to save. -->
   <div class="savebar" hidden={section === "yours" && !newFile && count === 0}>
     <span class="muted">
       {count
@@ -669,6 +675,10 @@
     gap: 2px;
     border-right: 1px solid var(--border);
     background: var(--surface);
+  }
+  .group {
+    padding: 10px 10px 4px;
+    font-size: 11.5px;
   }
   nav button {
     padding: 7px 10px;
