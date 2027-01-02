@@ -73,6 +73,8 @@ Contributions to any of these are welcome; please open an issue first.
       VM on a Mac host, so build code stays off the host. To evaluate: how to
       copy the project in and results out, run commands, and apply egress rules,
       using Virtualization.framework directly or a tool such as Tart or Lume.
+      Proposed design and a first script, using Tart: [MACOS_VM.md](MACOS_VM.md)
+      ([#41](https://github.com/propellostudio/fortling/issues/41)).
 
 ## Later (out of the MVP's scope)
 
